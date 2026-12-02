@@ -3,7 +3,7 @@ display_name: 《吉星派对》助手
 desc: 《吉星派对》随机开局、账号查询、图片战绩、合作观战手牌与群内组队。
 version: v1.4.0
 author: aurora4123 
-repo: https://github.com/shangzhimingge/astrbot_plugin_astralparty
+repo: https://github.com/shangzhimingge/astrbot_plugin_astralparty_assistant
 support_platforms:
   - aiocqhttp
   - qq_official

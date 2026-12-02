@@ -113,7 +113,9 @@ QQ 官机按钮能力需要在实际机器人上验证。授权链接生成、�
 
 Python 3.10+、AstrBot 4.x（需要支持 `AstrBotConfig` 和 `StarTools.get_data_dir`）、Pillow 11.2.1+。查询与二维码的依赖也列在 `requirements.txt` 中。AstrBot 安装插件时会处理 `requirements.txt`；手动复制时请安装其中依赖。
 
-项目仓库为 [astrbot_plugin_astralparty](https://github.com/shangzhimingge/astrbot_plugin_astralparty)。使用本版安装包时，解压得到插件目录，将其放入 AstrBot 的插件目录。升级前先备份原插件及插件数据，避免重复安装同名插件。
+项目仓库为 [astrbot_plugin_astralparty_assistant](https://github.com/shangzhimingge/astrbot_plugin_astralparty_assistant)。使用本版安装包时，解压得到插件目录，将其放入 AstrBot 的插件目录。升级前先备份原插件及插件数据，避免重复安装同名插件。
+
+本项目基于 [Aurora4123/astrbot_plugin_astralparty](https://github.com/Aurora4123/astrbot_plugin_astralparty)，沿用 AGPL-3.0 许可证。
 
 将整个插件目录放入 AstrBot 的 `data/plugins/astrbot_plugin_astralparty`，随后重载插件。升级时请复制整个目录，包含 `card_renderer.py`、`cards.py`、`templates/` 和 `data/avatars/` 等新增文件。
 
