@@ -123,7 +123,7 @@ def load_plugin(monkeypatch, tmp_path):
     def decorator(*args, **kwargs):
         return lambda fn: fn
     events.filter = types.SimpleNamespace(
-        command=decorator, permission_type=decorator,
+        command=decorator, regex=decorator, permission_type=decorator,
         PermissionType=types.SimpleNamespace(ADMIN="admin"),
     )
     events.AstrMessageEvent = object
@@ -150,6 +150,9 @@ class Event:
     def __init__(self, fail_send=False):
         self.sent = []
         self.fail_send = fail_send
+    def get_group_id(self):
+        return ""
+
     def plain_result(self, text):
         return ("text", text)
     def image_result(self, path):

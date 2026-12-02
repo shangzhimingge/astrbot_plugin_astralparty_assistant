@@ -1,0 +1,729 @@
+"""AstrBot-facing workflows for Astral Party account and match data."""
+import asyncio
+import os
+import re
+import sqlite3
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+
+from .astral_api import ApiError, AstralAPI
+from .card_renderer import render_query_card
+from .catalog import now_cst
+from .query_models import (METRICS, account_profile, clean, detail_match, first,
+                           number, offline_status, player_display, player_info,
+                           recent_matches, required_uid, role_fight_counts,
+                           room_players, time_label)
+from .query_store import QueryStore
+
+PAGE_SIZE = 10
+SWITCHES = {
+    "UID", "数据", "战绩", "历史战绩", "手牌", "评分", "登录", "小镇", "场次",
+    "排行", "总排行", "等车", "视奸", "群视奸", "随机", "队伍", "角色", "地图",
+}
+LOGIN_TIMEOUT = 900
+QUEUE_TIMEOUT = 1800
+
+HELP = """🌟 星趴详细帮助
+/UID <游戏UID> 绑定　/uid?<游戏UID> 仅查　/UID 解绑
+/星趴数据 [UID/@]　/星趴手牌 [UID/@]
+/星趴战绩 [UID/@] [0–9]　/星趴评分 [UID/@] [0–9]
+/星趴历史战绩 [UID/@] [页 N]
+/星趴登录 [确认/退出]（私聊）　/星趴其他端登录
+/星趴场次（私聊）　/星趴小镇 [次数]（私聊确认）
+/星趴排行 [角色名]　/星趴总排行 [角色名]
+/趴随机 [模式] [组合]　/趴等车 [加入/退出/列表]
+/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
+/趴管理 [启用/关闭 指令或全部]
+管理员私聊 /星趴Bot登录 [确认]
+/星趴图鉴状态　/星趴更新"""
+
+
+def channel_of(event):
+    group = event.get_group_id()
+    return f"{event.get_platform_id()}:{group}" if group else ""
+
+
+def session_id(event, sender=None, appid=""):
+    sender = str(event.get_sender_id() if sender is None else sender)
+    if event.get_platform_name() == "qq_official":
+        if not re.fullmatch(r"[0-9]{5,20}", appid):
+            raise ValueError("请管理员先配置 QQ 官机 AppID。")
+        if not re.fullmatch(r"[\da-fA-F]{32}", sender, re.ASCII):
+            raise ValueError("当前消息没有有效的 QQ 用户 OpenID。")
+        return f"openid:{appid}-{sender.upper()}"
+    if event.get_platform_name() == "aiocqhttp" and re.fullmatch(r"[1-9][0-9]{4,19}", sender):
+        return "qq:" + sender
+    raise ValueError("请从 OneBot 或 QQ 官方机器人入口使用此功能。")
+
+
+def mention_of(event):
+    mentions = []
+    self_id = str(event.get_self_id())
+    for part in event.get_messages():
+        part_type = getattr(part, "type", None)
+        if getattr(part_type, "value", part_type) == "At":
+            qq = str(part.qq)
+            if qq not in ("all", self_id):
+                mentions.append(qq)
+    mentions = list(dict.fromkeys(mentions))
+    if len(mentions) > 1:
+        raise ValueError("每次只能指定一名群友。")
+    return mentions[0] if mentions else None
+
+
+def take_page(args):
+    parts = list(args)
+    page = 1
+    if len(parts) >= 2 and parts[-2] == "页":
+        raw = parts.pop()
+        parts.pop()
+    elif parts and re.fullmatch(r"[0-9]{1,3}", parts[-1]):
+        raw = parts.pop()
+    else:
+        return parts, page
+    page = number(raw)
+    if not page or page > 100000:
+        raise ValueError("页码必须为正整数。")
+    return parts, page
+
+
+def require_group(event):
+    channel = channel_of(event)
+    if not channel:
+        raise ValueError("请在 QQ 群里使用这个命令。")
+    return channel
+
+
+def require_private(event):
+    if not event.is_private_chat():
+        raise ValueError("请在私聊里使用此命令，登录链接仅发给请求人。")
+
+
+def match_args(args):
+    parts = list(args)
+    index = None
+    if parts and re.fullmatch(r"[0-9]", parts[-1]):
+        index = int(parts.pop())
+    return parts, index
+
+
+def chunks(rows, size=PAGE_SIZE):
+    return [rows[i:i + size] for i in range(0, len(rows), size)] or [[]]
+
+
+class QueryCommands:
+    def __init__(self, data_dir, config, catalog):
+        self.data_dir = data_dir
+        self.config = config
+        self.catalog = catalog
+        self.store = QueryStore(data_dir / "player_data.sqlite3")
+        self.api = AstralAPI()
+        self.pending = {}
+        self.queue = {}
+        self.group_scans = {}
+        self.archiver = None
+        self.card_names = {}
+        self.card_names_at = 0.0
+        self.archive_after = ""
+
+    @property
+    def bot_id(self):
+        configured = os.environ.get("ASTRAL_PARTY_BOT_ID", "").strip()
+        if configured and not re.fullmatch(r"bot:[a-zA-Z0-9_-]{16,80}", configured):
+            raise ValueError("ASTRAL_PARTY_BOT_ID 必须是 bot: 加随机 ID。")
+        return configured or self.store.bot_id
+
+    def actor(self, event, sender=None):
+        return session_id(event, sender, str(self.config.get("qq_official_app_id", "")).strip())
+
+    def hero_name(self, role):
+        key = number(role)
+        return next((c["name"] for c in self.catalog.data["characters"] if c["id"] == str(key)),
+                    f"角色 #{key}" if key else "—")
+
+    def target(self, event, args):
+        mention = mention_of(event)
+        if len(args) > 1 or mention and args:
+            raise ValueError("请指定一个游戏 UID 或 @ 一位已绑定的群友。")
+        if args:
+            return required_uid(args[0])
+        actor = self.actor(event, mention)
+        uid = self.store.uid(actor)
+        if not uid:
+            raise ValueError("该用户还没有绑定游戏 UID。请先发送 /UID 游戏UID。")
+        return uid
+
+    def enabled(self, event, command):
+        return not self.store.is_disabled(channel_of(event), command)
+
+    async def run(self, event, command, args):
+        try:
+            actor = self.actor(event)
+            if self.store.uid(actor):
+                self.store.touch(actor, channel_of(event))
+            self.cleanup_pending()
+            if not self.enabled(event, command) and command != "管理":
+                yield event.plain_result("该功能已在本群关闭。")
+                return
+            result = await getattr(self, COMMANDS[command])(event, args)
+            if isinstance(result, str):
+                yield event.plain_result(result)
+                return
+            title, subtitle, rows = result
+            for page, items in enumerate(chunks(rows), start=1):
+                suffix = f" · {page}/{(len(rows) - 1) // PAGE_SIZE + 1}" if len(rows) > PAGE_SIZE else ""
+                async for message in self.card(event, title, subtitle + suffix, items):
+                    yield message
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            message = str(exc) if isinstance(exc, ValueError) else "本地星趴数据暂不可用。"
+            yield event.plain_result(message)
+
+    def cleanup_pending(self):
+        now = time.monotonic()
+        for key, value in list(self.pending.items()):
+            if (value[-1] if isinstance(value, tuple) else value) < now:
+                self.pending.pop(key)
+
+    async def card(self, event, title, subtitle, rows):
+        if self.config.get("image_output", True):
+            path = None
+            try:
+                path = await asyncio.to_thread(render_query_card, title, subtitle, rows,
+                                               self.data_dir / "renders", self.config.get("font_path", ""))
+                await event.send(event.image_result(path))
+                return
+            except Exception:
+                pass
+            finally:
+                if path:
+                    Path(path).unlink(missing_ok=True)
+        text = "\n".join([title, subtitle] + [f"{label}\n{value}" for label, value in rows])
+        for i in range(0, len(text), 1200):
+            yield event.plain_result(text[i:i + 1200])
+
+    async def uid(self, event, args):
+        actor, channel = self.actor(event), channel_of(event)
+        if args == ["解绑"]:
+            self.store.unlink(actor)
+            return "已解除机器人中的 UID 绑定、个人登录关联和排行记录。"
+        if not args:
+            uid = self.store.uid(actor)
+            self.store.touch(actor, channel)
+            return f"当前绑定 UID {uid}。" if uid else "用法：/UID 游戏UID 绑定，/uid?游戏UID 仅查询。"
+        if len(args) != 1:
+            raise ValueError("用法：/UID 游戏UID 或 /uid?游戏UID。")
+        query_only = args[0].startswith("?")
+        uid = required_uid(args[0].lstrip("?") if query_only else args[0])
+        p = player_info(await self.api.player(self.bot_id, uid), uid)
+        result = f"{clean(first(p, 'name'))} · UID {uid}\n等级 {clean(first(p, 'lv'))} · {offline_status(p)}"
+        if query_only:
+            return result
+        self.store.bind(actor, uid, channel)
+        return "已保存查询绑定。\n" + result
+
+    async def overview(self, event, args):
+        uid = self.target(event, args)
+        p = player_info(await self.api.player(self.bot_id, uid), uid)
+        try:
+            display = await self.display(uid)
+        except ApiError:
+            display = {}
+        stats = first(display, "statistic", "statistics", "playerStatistics", default=display)
+        total, wins = number(first(stats, "fightCount")), number(first(stats, "winFightCount"))
+        rate = f"{wins / total:.1%}" if total and wins is not None and wins <= total else "—"
+        score = first(p, "signalScore")
+        self.store.touch(self.actor(event), channel_of(event))
+        fields = [
+            ("游戏状态", offline_status(p)), ("账号等级", clean(first(p, "lv"))),
+            ("累计场次", clean(total)), ("胜场 / 胜率", f"{clean(wins)} / {rate}"),
+            ("角色 / 皮肤", f"{clean(first(stats, 'roleCardCount'))} / {clean(first(stats, 'skinCount'))}"),
+            ("吉星小镇最高分", "本周期未玩" if str(score) == "-1" else clean(score)),
+        ]
+        return "星趴玩家数据", f"{clean(first(p, 'name'))} · UID {uid}", fields
+
+    async def display(self, uid):
+        if self.store.verified_uid(self.bot_id) == uid:
+            _, _, player = account_profile(await self.api.login(self.bot_id))
+            if number(first(player, "id", default=uid)) != int(uid):
+                raise ApiError("后台登录账号已变更，请管理员重新确认。")
+            return player_display(first(player, "showPlayer", default={}), uid)
+        return player_display(await self.api.display(self.bot_id, uid), uid)
+
+    async def sync_matches(self, uid):
+        recent = recent_matches(await self.display(uid), self.hero_name, uid)
+        self.store.match_save(uid, recent)
+        return recent
+
+    @staticmethod
+    def summaries(matches, start=0, indexed=False):
+        rows = []
+        for i, record in enumerate(matches, start):
+            label = f"{record['index'] if indexed else i} · {record['map']}"
+            value = f"{time_label(record['time'])} · {record['hero']} · {record['rank']}"
+            if record["replay"]:
+                value += f"\n回放号 {record['replay']}"
+            rows.append((label, value))
+        return rows
+
+    async def record_detail(self, uid, index):
+        try:
+            summary = next((r for r in await self.sync_matches(uid) if r["index"] == index), None)
+        except ApiError:
+            summary = None
+        try:
+            data = await self.api.record(self.bot_id, uid, index)
+            record = detail_match(data, self.hero_name, uid)
+        except ApiError:
+            if summary is None:
+                raise
+            return summary
+        if summary:
+            if record["replay"] and summary["replay"] and record["replay"] != summary["replay"]:
+                raise ApiError("近期战绩已刷新，请重新打开战绩列表后再选单局。")
+            record["replay"] = record["replay"] or summary["replay"]
+            record["time"] = record["time"] or summary["time"]
+            record["map"] = summary["map"] if record["map"] == "地图未返回" else record["map"]
+        return record
+
+    async def matches(self, event, args):
+        target, index = match_args(args)
+        uid = self.target(event, target)
+        self.store.touch(self.actor(event), channel_of(event))
+        if index is not None:
+            record = await self.record_detail(uid, index)
+            details = self.detail_rows(record)
+            return "星趴单局战绩", f"UID {uid} · 第 {index} 项", details
+        recent = await self.sync_matches(uid)
+        return ("星趴战绩", f"UID {uid} · 最近 {len(recent)} 局",
+                self.summaries(recent, indexed=True) or [("暂无记录", "游戏未返回近期对局。")])
+
+    @staticmethod
+    def detail_rows(record):
+        rows = [("对局", f"{record['map']} · {record['hero']} · {record['rank']} · {time_label(record['time'])}")]
+        if record["replay"]:
+            rows.append(("回放号", record["replay"]))
+        for p in record["players"]:
+            stats = [f"{METRICS[key]} {n}" for key, n in p["stats"].items()]
+            stats.extend(f"{label} {p[key]}" for key, label in (("gold", "星币"), ("level", "等级"))
+                         if p[key] is not None)
+            rows.append((" · ".join(filter(None, (p["name"], p["hero"]))),
+                         " / ".join(stats) or "结算指标未返回"))
+        return rows
+
+    async def history(self, event, args):
+        target, page = take_page(args)
+        uid = self.target(event, target)
+        total, saved = self.store.history(uid, page)
+        if page == 1:
+            try:
+                await self.sync_matches(uid)
+                total, saved = self.store.history(uid, page)
+            except ApiError:
+                if not total:
+                    raise
+        self.store.touch(self.actor(event), channel_of(event))
+        subtitle = f"UID {uid} · 本地已归档 {total} 局 · 第 {page} 页"
+        return "星趴历史战绩", subtitle, self.summaries(saved, (page - 1) * PAGE_SIZE + 1) or [
+            ("这一页暂无记录", "历史只包含本机器人已采集的对局。")]
+
+    async def snapshot(self, uid):
+        p = player_info(await self.api.player(self.bot_id, uid), uid)
+        room_id = number(first(p, "roomId"))
+        server_id = number(first(p, "roomServerId", "room_server_id"))
+        if not room_id or not server_id:
+            raise ApiError("该玩家当前不在可查询的对局房间里。")
+        data = await self.api.room(self.bot_id, room_id, server_id)
+        room, players = room_players(data, self.hero_name)
+        returned_room = number(first(room, "id", "roomId", "room_id"))
+        if returned_room and returned_room != room_id:
+            raise ApiError("观战接口返回的房间与查询不符。")
+        return room, players
+
+    async def card_labels(self):
+        now = time.monotonic()
+        if self.card_names_at <= now:
+            self.card_names_at = now + 60
+            try:
+                result = await self.api.request("/text-asset/STRItem")
+                raw = first(result.get("data"), "STRItem", default=result.get("data"))
+                if isinstance(raw, dict):
+                    self.card_names = {
+                        str(key): clean(first(value, "name", "text", "zh_CN", default=value), "")
+                        for key, value in raw.items() if number(key)
+                    }
+                    self.card_names_at = now + 86400
+            except ApiError:
+                pass
+        return self.card_names
+
+    async def hands(self, event, args):
+        uid = self.target(event, args)
+        _, players = await self.snapshot(uid)
+        if all(p["hand"] is None for p in players):
+            raise ApiError("观战接口没有公开该局的手牌明细。")
+        labels = await self.card_labels()
+        rows = []
+        for p in players:
+            title = " · ".join(filter(None, (p["name"], p["hero"])))
+            hand = p["hand"]
+            if hand is None:
+                desc = "手牌未公开"
+            elif not hand:
+                desc = "空手牌"
+            else:
+                desc = "、".join(f"{labels.get(str(card)) or ('卡牌 #' + str(card))} ×{count}"
+                                for card, count in Counter(hand).items())
+            rows.append((title, desc))
+        self.store.touch(self.actor(event), channel_of(event))
+        stamp = now_cst().strftime("%H:%M:%S")
+        return "星趴实时手牌", f"合作观战快照 · {stamp} 查询", rows
+
+    async def scores(self, event, args):
+        target, index = match_args(args)
+        uid = self.target(event, target)
+        if index is None:
+            room, _ = await self.snapshot(uid)
+            players = first(room, "players", "Players")
+            subtitle = f"UID {uid} · 当前合作对局"
+            records = detail_match({"players": players}, self.hero_name)["players"]
+        else:
+            records = (await self.record_detail(uid, index))["players"]
+            subtitle = f"UID {uid} · 战绩第 {index} 项"
+        if not records:
+            raise ApiError("接口未返回可用于评分的玩家数据。")
+        rows = []
+        for p in records:
+            if p["score"] is not None:
+                value = f"游戏返回评分 {p['score']}"
+            else:
+                metrics = [k for k in ("totalDamage", "treatmentScore", "killCount", "pveTransferGold")
+                           if all(k in other["stats"] for other in records)
+                           and sum(other["stats"][k] for other in records) > 0]
+                if len(records) >= 2 and metrics:
+                    shares = [p["stats"][k] / sum(other["stats"][k] for other in records) for k in metrics]
+                    value = f"贡献评分 {100 * sum(shares) / len(shares):.1f} / 100"
+                    value += "\n依据：" + "、".join(METRICS[k] for k in metrics) + "的队内占比"
+                else:
+                    value = "游戏未返回评分或足够的结算指标"
+            rows.append((p["name"], value))
+        return "星趴评分", subtitle, rows
+
+    async def login(self, event, args, *, bot=False):
+        require_private(event)
+        actor = self.actor(event)
+        channel = ""
+        if not bot and len(args) == 1 and args[0].lower() in ("steam", "taptap", "bilibili", "wegame", "安卓"):
+            channel = args[0]
+            args = []
+        if bot and not event.is_admin():
+            return "此命令仅限 AstrBot 管理员。"
+        user_id = self.bot_id if bot else actor
+        key = ("login", actor, user_id)
+        if args == ["退出"] and not bot:
+            self.pending.pop(key, None)
+            self.pending.pop(("town", actor), None)
+            self.store.forget_login(actor)
+            return "已解除本机器人中的登录关联。游戏服务的授权请到其登录页管理。"
+        if args == ["确认"]:
+            if self.pending.get(key, 0) < time.monotonic():
+                return "请先获取登录二维码，完成授权后再发送确认。"
+            uid, name, profile = account_profile(await self.api.login(user_id))
+            self.pending.pop(key, None)
+            self.store.verify(user_id, uid)
+            if not bot:
+                try:
+                    self.save_counts(user_id, uid, name, profile)
+                except ApiError:
+                    return f"登录已确认 · {name}（UID {uid}）。角色场次暂不可识别。"
+            return f"登录已确认 · {name}（UID {uid}）。"
+        if args:
+            raise ValueError("用法：先获取登录二维码，再发送同一命令加 确认。")
+        url = await self.api.login_url(user_id)
+        self.pending[key] = time.monotonic() + LOGIN_TIMEOUT
+        command = "/星趴Bot登录" if bot else "/星趴登录"
+        hint = f"打开登录页选择渠道并授权，完成后发送 {command} 确认。此操作可能使当前游戏客户端下线。"
+        if channel:
+            hint += f"\n请选择 {channel}，渠道可用性以登录页为准。"
+        await self.send_qr(event, url)
+        return f"{hint}\n{url}"
+
+    async def bot_login(self, event, args):
+        return await self.login(event, args, bot=True)
+
+    async def send_qr(self, event, url):
+        import qrcode
+
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(suffix=".png", dir=self.data_dir)
+        os.close(fd)
+        try:
+            qrcode.make(url).save(name)
+            await event.send(event.image_result(name))
+        except Exception:
+            pass
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+    def save_counts(self, actor, uid, name, player):
+        card_data = first(player, "roleCard")
+        if card_data is not None:
+            counts = role_fight_counts(card_data)
+            self.store.save_counts(actor, uid, name, {**counts, "": sum(counts.values())})
+            return counts
+        return None
+
+    async def counts(self, event, args):
+        require_private(event)
+        if args:
+            raise ValueError("用法：/星趴场次")
+        actor = self.actor(event)
+        uid = self.store.verified_uid(actor)
+        if not uid:
+            raise ValueError("请先私聊 /星趴登录 并确认授权。")
+        self.pending.pop(("town", actor), None)
+        returning_uid, name, player = account_profile(await self.api.login(actor))
+        if returning_uid != uid:
+            raise ApiError("登录账号已变更，请重新完成确认。")
+        counts = self.save_counts(actor, uid, name, player)
+        if counts is None:
+            raise ApiError("接口未返回角色场次资料。")
+        rows = [(self.hero_name(role), f"{count} 场")
+                for role, count in sorted(counts.items(), key=lambda p: (-p[1], p[0]))]
+        return "星趴角色场次", f"{name} · UID {uid} · 角色场次合计 {sum(counts.values())}", rows
+
+    async def town(self, event, args):
+        require_private(event)
+        actor = self.actor(event)
+        uid = self.store.verified_uid(actor)
+        if not uid:
+            raise ValueError("请先私聊 /星趴登录 并确认授权。")
+        if self.pending.get(("login", actor, actor), 0) >= time.monotonic():
+            raise ValueError("账号正在等待登录确认，请完成登录后再使用小镇。")
+        key = ("town", actor)
+        if args == ["确认"]:
+            pending = self.pending.pop(key, None)
+            if not pending or pending[2] < time.monotonic() or pending[0] != uid:
+                return "没有待确认的小镇请求，请重新指定次数。"
+            count = pending[1]
+            try:
+                current_uid, _, _ = account_profile(await self.api.login(actor))
+                if current_uid != uid or self.store.verified_uid(actor) != uid:
+                    return "游戏账号已变更，请重新登录确认。"
+                result = await self.api.town(actor, count)
+            except ApiError as exc:
+                return f"{exc}\n请先在游戏中检查进度，避免重复提交。"
+            score = first(result, "score", "bestScore", "signalScore")
+            done = number(first(result, "completed", "successCount"))
+            return ("小镇请求已完成。"
+                    + (f"已完成 {done} 次。" if done is not None else "")
+                    + (f"服务端返回分数 {clean(score)}。" if score is not None else ""))
+        count = number(args[0]) if len(args) == 1 else 10 if not args else None
+        if count is None or not 1 <= count <= 10:
+            raise ValueError("小镇次数需为 1–10，默认 10 次。")
+        self.pending[key] = (uid, count, time.monotonic() + 60)
+        return (f"将使用已授权的 UID {uid} 执行 {count} 次小镇操作，可能使游戏客户端下线。"
+                "请在 60 秒内私聊发送 /星趴小镇 确认。")
+
+    async def leaderboard(self, event, args, *, global_board=False):
+        channel = "" if global_board else require_group(event)
+        if len(args) > 1:
+            raise ValueError("排行可附加一个角色名称。")
+        role = None
+        if args:
+            role = next((c["id"] for c in self.catalog.data["characters"]
+                         if args[0] in (c["name"], c["title"], c["id"])), None)
+            if role is None:
+                raise ValueError("找不到这个角色。")
+        self.store.touch(self.actor(event), channel)
+        rows = [(f"{i}. {name}", f"{count} 场 · UID {uid}")
+                for i, (uid, name, count) in enumerate(self.store.ranking(channel, role), start=1)]
+        scope = "本机器人" if global_board else "本群"
+        metric = self.hero_name(role) if role else "角色总场次"
+        return f"星趴{scope}排行", metric, rows or [("暂无场次", "登录用户查询场次后会收录到排行。")]
+
+    async def total_board(self, event, args):
+        return await self.leaderboard(event, args, global_board=True)
+
+    async def waiting(self, event, args):
+        channel = require_group(event)
+        actor = self.actor(event)
+        action = args[0] if len(args) == 1 else "加入" if not args else ""
+        if action not in ("加入", "退出", "列表"):
+            raise ValueError("用法：/趴等车 [加入/退出/列表]")
+        now = time.monotonic()
+        room = self.queue.setdefault(channel, {})
+        for key, (timestamp, _) in list(room.items()):
+            if now - timestamp > QUEUE_TIMEOUT:
+                room.pop(key)
+        if action == "退出":
+            room.pop(actor, None)
+        elif action == "加入" and actor not in room:
+            room[actor] = now, clean(event.get_sender_name(), "群友")
+        self.store.touch(actor, channel)
+        names = [v[1] for v in room.values()]
+        if len(names) == 4:
+            room.clear()
+            return "🚗 四人到齐，发车！\n" + "、".join(names)
+        return f"🚗 等车 {len(names)}/4" + ("\n" + "、".join(names) if names else "")
+
+    async def scan(self, uid_list, page, title):
+        uids = uid_list[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
+        rows = []
+        for uid in uids:
+            try:
+                row = player_info(await self.api.player(self.bot_id, uid), uid)
+                rows.append((clean(first(row, "name"), f"UID {uid}"), f"UID {uid} · {offline_status(row)}"))
+            except ApiError as exc:
+                rows.append((f"UID {uid}", str(exc)))
+        return title, f"可查询 {len(uid_list)} 人 · 第 {page} 页（每页 10 人）", rows or [
+            ("暂无成员", "没有符合条件的 UID，或已翻到最后一页。")]
+
+    async def watch(self, event, args):
+        actor = self.actor(event)
+        rest, page = take_page(args)
+        if rest == ["好友"]:
+            require_private(event)
+            if not self.store.verified_uid(actor):
+                raise ValueError("请先私聊 /星趴登录 并完成确认。")
+            data = await self.api.friends(actor, page)
+            friends = first(data, "friends")
+            if not isinstance(friends, list):
+                raise ApiError("好友接口未返回可识别的列表。")
+            rows = []
+            for item in friends[:120]:
+                row = first(item, "playerInfo", "info", default=item)
+                uid = number(first(row, "playerId", "id"))
+                if uid:
+                    rows.append((clean(first(row, "name", "nick"), f"UID {uid}"),
+                                 f"UID {uid} · {offline_status(row)}"))
+            return "星趴好友状态", f"好友接口第 {page} 页", rows or [("暂无好友", "没有状态可显示。")]
+        if len(rest) > 1:
+            raise ValueError("用法：/星趴视奸 [UID/-UID/好友] [页 N]")
+        change = None
+        if rest:
+            add = not rest[0].startswith("-")
+            uid = required_uid(rest[0] if add else rest[0][1:])
+            if add:
+                player_info(await self.api.player(self.bot_id, uid), uid)
+            change = uid, add
+        uids = self.store.subscriptions(actor, change)
+        self.store.touch(actor, channel_of(event))
+        title = "星趴关注状态"
+        if change:
+            title = "星趴关注已添加" if change[1] else "星趴关注已取消"
+        return await self.scan(uids, page, title)
+
+    async def group_watch(self, event, args):
+        channel = require_group(event)
+        actor = self.actor(event)
+        rest, page = take_page(args)
+        if rest:
+            raise ValueError("用法：/星趴群视奸 [页 N]")
+        now = time.monotonic()
+        if self.group_scans.get(channel, 0) > now:
+            raise ValueError("本群刚发起过批量查询，请稍后翻页。")
+        self.group_scans[channel] = now + 5
+        self.store.touch(actor, channel)
+        return await self.scan(self.store.active_uids(channel), page, "星趴群成员状态")
+
+    async def manage(self, event, args):
+        channel = require_group(event)
+        raw = event.message_obj.raw_message
+        role = first(raw, "sender", default=getattr(raw, "sender", None))
+        owner = (event.get_platform_name() == "aiocqhttp"
+                 and first(role, "role", default=getattr(role, "role", None)) == "owner")
+        if not (owner or event.is_admin()):
+            return "仅群主或 AstrBot 管理员可以更改群内命令开关。"
+        if not args:
+            disabled = self.store.disabled_commands(channel)
+            return "本群关闭：" + ("、".join("全部" if x == "*" else x for x in disabled) or "无") + (
+                "\n用法：/趴管理 启用或关闭 指令名（可填 全部）")
+        if len(args) != 2 or args[0] not in ("启用", "关闭") or args[1] not in SWITCHES | {"全部"}:
+            return "可管理指令：" + "、".join(sorted(SWITCHES))
+        command = "*" if args[1] == "全部" else args[1]
+        self.store.set_enabled(channel, command, args[0] == "启用")
+        return f"本群已{args[0]}{args[1]}。"
+
+    async def archive(self):
+        while True:
+            try:
+                targets = self.store.archive_uids(after=self.archive_after)
+                if not targets and self.archive_after:
+                    self.archive_after = ""
+                    targets = self.store.archive_uids()
+                for uid in targets:
+                    self.archive_after = uid
+                    try:
+                        await self.sync_matches(uid)
+                    except ApiError:
+                        # Stop this batch if the provider is unavailable.
+                        break
+                    await asyncio.sleep(2)
+            except (sqlite3.Error, OSError, ValueError):
+                pass
+            await asyncio.sleep(3600)
+
+    def start(self):
+        if self.config.get("auto_archive_matches", False) and os.environ.get("ASTRAL_PARTY_API_KEY", "").strip():
+            self.archiver = asyncio.create_task(self.archive())
+
+    async def close(self):
+        if self.archiver:
+            self.archiver.cancel()
+            try:
+                await self.archiver
+            except asyncio.CancelledError:
+                pass
+        await self.api.close()
+
+
+COMMANDS = {
+    "UID": "uid", "数据": "overview", "战绩": "matches", "历史战绩": "history",
+    "手牌": "hands", "评分": "scores", "登录": "login", "Bot登录": "bot_login",
+    "小镇": "town", "场次": "counts", "排行": "leaderboard", "总排行": "total_board",
+    "等车": "waiting", "视奸": "watch", "群视奸": "group_watch", "管理": "manage",
+}
+
+
+async def send_qq_help(event):
+    if event.get_platform_name() != "qq_official":
+        return False
+    source = event.message_obj.raw_message
+    message_id = getattr(source, "id", None)
+    if not message_id:
+        return False
+    commands = [
+        (("绑定 UID", "/UID "), ("手牌", "/星趴手牌"), ("数据", "/星趴数据"), ("战绩", "/星趴战绩")),
+        (("历史战绩", "/星趴历史战绩"), ("评分", "/星趴评分"), ("场次", "/星趴场次"), ("排行", "/星趴排行")),
+        (("登录", "/星趴登录"), ("小镇", "/星趴小镇 "), ("随机", "/趴随机"), ("等车", "/趴等车")),
+        (("关注", "/星趴视奸 "), ("群关注", "/星趴群视奸"), ("总排行", "/星趴总排行"), ("管理", "/趴管理 ")),
+    ]
+    rows = []
+    for i, controls in enumerate(commands):
+        buttons = []
+        for j, (label, command) in enumerate(controls):
+            buttons.append({
+                "id": f"ap{i}{j}",
+                "render_data": {"label": label, "visited_label": label, "style": 1},
+                "action": {"type": 2, "data": command, "enter": False,
+                           "permission": {"type": 2}, "unsupport_tips": "请手动输入星趴指令"},
+            })
+        rows.append({"buttons": buttons})
+    payload = {
+        "msg_type": 2, "msg_id": message_id, "msg_seq": 1,
+        "markdown": {"content": "🌟 **星趴详细帮助**\n" + HELP.partition("\n")[2]},
+        "keyboard": {"content": {"rows": rows}},
+    }
+    try:
+        group_openid = getattr(source, "group_openid", None)
+        if group_openid:
+            sent = await event.bot.api.post_group_message(group_openid=group_openid, **payload)
+        elif event.is_private_chat():
+            sent = await event.post_c2c_message(openid=event.get_sender_id(), **payload)
+        else:
+            return False
+        return sent is not None
+    except Exception:
+        return False

@@ -22,5 +22,23 @@
     "type": "int",
     "default": 24,
     "hint": "支持 1–720 小时，非法值按 24 小时处理。"
+  },
+  "qq_official_app_id": {
+    "description": "QQ 官方机器人 AppID",
+    "type": "string",
+    "default": "",
+    "hint": "使用 QQ 官机时填写 AppID，用于区分用户 OpenID。OneBot 无需设置。"
+  },
+  "qq_help_buttons": {
+    "description": "QQ 官机帮助菜单的指令按钮",
+    "type": "bool",
+    "default": false,
+    "hint": "需具备 QQ Markdown 和自定义按钮权限。按钮只填入指令，发送失败则回退文本。"
+  },
+  "auto_archive_matches": {
+    "description": "后台归档已绑定 UID 的近期战绩",
+    "type": "bool",
+    "default": false,
+    "hint": "使用独立的 Bot 查询账号，低频归档。关闭时仅在查询战绩时存档。"
   }
 }

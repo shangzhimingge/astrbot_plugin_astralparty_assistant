@@ -1,0 +1,229 @@
+"""Decode documented envelopes and known game message fields."""
+import re
+from datetime import datetime
+
+from .astral_api import ApiError
+from .catalog import CST
+
+MAP_NAMES = {
+    81005: "龙宫游乐园（旧）", 81007: "梦想号-上层甲板",
+    82007: "星趴·梦想号", 82008: "御魂庆典", 82010: "水乡古镇",
+    82012: "魔法学院", 82013: "龙宫游乐园", 82014: "幽魂暗巷",
+    82015: "园林中庭", 82016: "异变图书馆",
+    83001: "海选赛运动场", 83002: "淘汰赛运动场", 83003: "决赛大赛场",
+}
+MODES = {"1": "标准对战", "2": "合作挑战", "3": "限时玩法", "4": "合作挑战"}
+METRICS = {
+    "totalDamage": "伤害", "treatmentScore": "治疗", "killCount": "击倒",
+    "totalInjured": "承伤", "totalGold": "星币", "pveTransferGold": "转账",
+}
+
+
+def first(obj, *keys, default=None):
+    if isinstance(obj, dict):
+        for key in keys:
+            if key in obj:
+                return obj[key]
+    return default
+
+
+def clean(value, default="—", *, max_len=80):
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        return default
+    return " ".join(str(value).split())[:max_len] or default
+
+
+def number(value):
+    if type(value) is int and 0 <= value <= 2**64 - 1:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value):
+        return int(value)
+    return None
+
+
+def required_uid(value):
+    if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value):
+        if int(value) <= 2**64 - 1:
+            return value
+    raise ValueError("请输入有效的游戏 UID（正整数）。")
+
+
+def player_info(data, uid):
+    p = first(data, "PlayerInfo", "playerInfo", default=data)
+    returned = number(first(p, "playerId", "player_id"))
+    if returned != int(uid):
+        raise ApiError("未找到该 UID，或接口返回的玩家与查询不符。")
+    return p
+
+
+def player_display(data, uid):
+    p = first(data, "showData", "showPlayer", default=data)
+    if not isinstance(p, dict):
+        raise ApiError("游戏未返回玩家展示资料。")
+    returned = first(p, "player_id", "playerId")
+    if returned is not None and number(returned) != int(uid):
+        raise ApiError("接口返回的玩家与查询不符。")
+    return p
+
+
+def account_profile(data):
+    account = first(data, "account")
+    player = first(data, "player")
+    uid = number(first(account, "playerId"))
+    if not uid or not isinstance(player, dict):
+        raise ApiError("游戏未返回有效登录资料。")
+    return str(uid), clean(first(account, "nick")), player
+
+
+def offline_status(data):
+    state = clean(first(data, "state"), "")
+    if number(first(data, "roomId", "room_id")):
+        count = number(first(data, "playerCount"))
+        return "在房间" + (f" · {count} 人" if count else "")
+    if first(data, "isOnline") is False:
+        return "离线"
+    if first(data, "isOnline") is True:
+        return "忙碌" if first(data, "isBusy") is True else "在线"
+    return state if state and state != "none" else "状态未返回"
+
+
+def time_label(value):
+    if not value:
+        return "时间未返回"
+    try:
+        return datetime.fromtimestamp(value, CST).strftime("%m-%d %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return "时间未返回"
+
+
+def record_summary(item, hero_name):
+    map_id = number(first(item, "mapId", "map_id"))
+    mode = MODES.get(str(first(item, "mapType", "map_type")))
+    hero = first(item, "heroId", "hero_id")
+    rank = number(first(item, "rank"))
+    replay = number(first(item, "replayId", "replay_id"))
+    played = number(first(item, "time", "finishTime")) or 0
+    if played >= 10**12:
+        played //= 1000
+    details = first(item, "data", "players", default=[])
+    if not hero and isinstance(details, list):
+        own = next((p for p in details if number(first(p, "playerId")) == item.get("_target")), None)
+        if own:
+            hero = first(own, "heroId")
+            rank = number(first(own, "rank"))
+            mode = MODES.get(str(first(own, "mapType")))
+    return {
+        "replay": str(replay) if replay else "",
+        "time": played,
+        "index": number(first(item, "index")),
+        "map": clean(first(item, "mapName", "map_name"), MAP_NAMES.get(map_id, mode or "地图未返回")),
+        "hero": hero_name(hero) if number(hero) else "角色未返回",
+        "rank": "第 " + str(rank) + " 名" if rank and mode == "标准对战" else (
+            "胜利" if first(item, "isWin", "win") is True else
+            "失败" if first(item, "isWin", "win") is False else "结果未返回"
+        ),
+        "players": player_rows(details, hero_name),
+    }
+
+
+def recent_matches(display, hero_name, uid):
+    records = first(display, "record", "records", default=[])
+    if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
+        raise ApiError("近期战绩的响应格式未识别。")
+    normalized = [record_summary({**item, "_target": int(uid)}, hero_name) for item in records[:10]]
+    if normalized and all(r["index"] is not None and r["index"] <= 9 for r in normalized):
+        indices = {r["index"] for r in normalized}
+    else:
+        indices = set()
+    if len(indices) != len(normalized):
+        for index, record in enumerate(normalized):
+            record["index"] = index
+    return normalized
+
+
+def player_rows(raw_players, hero_name):
+    if not isinstance(raw_players, (list, dict)):
+        return []
+    players = []
+    for item in list(raw_players.values() if isinstance(raw_players, dict) else raw_players)[:4]:
+        if not isinstance(item, dict):
+            continue
+        hero = first(item, "heroId", "hero_id")
+        stats = first(item, "stats", "achieve", default=item)
+        hero = hero or first(first(item, "hero"), "hero_id", "heroId")
+        players.append({
+            "name": clean(first(item, "name", "nick"), f"{len(players) + 1} 号玩家"),
+            "hero": hero_name(hero) if number(hero) else "",
+            "stats": {key: n for key in METRICS if (n := number(first(stats, key))) is not None},
+            "score": number(first(item, "rating", "evaluationScore", "score")),
+            "gold": number(first(item, "gold", default=first(first(item, "hero"), "gold"))),
+            "rank": number(first(item, "rank")),
+            "slot": number(first(item, "slot")),
+            "level": number(first(item, "playerLevel")),
+        })
+    return players
+
+
+def detail_match(data, hero_name, uid=None):
+    record = first(data, "record", "recordData", "fightRecord", "detail", default=data)
+    if not isinstance(record, dict):
+        raise ApiError("未获取到该局战绩。")
+    if uid is not None:
+        player_id = number(first(record, "playerId"))
+        if player_id and int(uid) != player_id:
+            raise ApiError("接口返回的战绩与查询 UID 不符。")
+        if player_id:
+            record = {**record, "players": [record]}
+    normalized = record_summary(record, hero_name)
+    if not normalized["replay"] and not normalized["players"]:
+        raise ApiError("接口未返回可识别的单局详情。")
+    return normalized
+
+
+def room_players(data, hero_name):
+    room = first(data, "room", "roomState", default=data)
+    mode = first(room, "mode", "mapType", "map_type", "gameMode")
+    state = first(room, "state")
+    if state is not None and str(state).lower() not in ("25", "running"):
+        raise ApiError("该房间当前没有进行中的对局。")
+    if str(mode).lower() not in ("2", "4", "pve", "coop", "co-op", "合作挑战", "合作挑战模式"):
+        raise ApiError("这局未确认是可观战的合作挑战。")
+    raw_players = first(room, "players", "Players")
+    if not isinstance(raw_players, (dict, list)) or not 1 <= len(raw_players) <= 4:
+        raise ApiError("观战接口未返回有效的玩家列表。")
+    entries = []
+    players = list(raw_players.values() if isinstance(raw_players, dict) else raw_players)
+    players.sort(key=lambda item: number(first(item, "slot")) or 0)
+    for i, player in enumerate(players):
+        hero = first(player, "hero", default={})
+        hero_id = first(hero, "heroId", "hero_id", default=first(player, "heroId"))
+        cards = first(hero, "cards", default=first(player, "cards"))
+        if cards is None and number(first(hero, "cardCount", default=first(player, "count"))) == 0:
+            cards = []
+        hand = None
+        if isinstance(cards, list) and len(cards) <= 100:
+            ids = [number(first(card, "cardId", "id") if isinstance(card, dict) else card)
+                   for card in cards]
+            if all(ids):
+                hand = ids
+        entries.append({
+            "name": clean(first(player, "nick", "name"), f"{i + 1} 号玩家"),
+            "hero": hero_name(hero_id) if number(hero_id) else "",
+            "hand": hand,
+        })
+    return room, entries
+
+
+def role_fight_counts(card_data):
+    if not isinstance(card_data, (dict, list)):
+        raise ApiError("登录接口未返回可用的角色场次。")
+    cards = card_data.items() if isinstance(card_data, dict) else ((None, c) for c in card_data)
+    counts = {}
+    for key, card in cards:
+        role = number(first(card, "heroId", "roleId", "defId", default=key))
+        games = number(first(card, "fightCount"))
+        if role and games is not None:
+            counts[str(role)] = games
+    if not counts and card_data:
+        raise ApiError("角色场次的响应格式未识别。")
+    return counts

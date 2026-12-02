@@ -1,0 +1,179 @@
+"""Exercise command entry points with documented response envelopes."""
+import asyncio
+from types import SimpleNamespace
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from test_cards import Event, collect, load_plugin
+
+import pytest
+
+
+class QQEvent(Event):
+    def __init__(self, sender="12345678", group="group-a", mentions=(), platform="aiocqhttp"):
+        super().__init__()
+        self.sender, self.group, self.platform = sender, group, platform
+        self.message_obj = SimpleNamespace(raw_message={"sender": {"role": "member"}})
+        self.messages = [SimpleNamespace(type="At", qq=sender_id) for sender_id in mentions]
+        self.admin = False
+
+    def get_group_id(self):
+        return self.group
+
+    def get_platform_id(self):
+        return "test-qq"
+
+    def get_platform_name(self):
+        return self.platform
+
+    def get_sender_id(self):
+        return self.sender
+
+    def get_sender_name(self):
+        return "群友 " + self.sender
+
+    def get_self_id(self):
+        return "22222222"
+
+    def get_messages(self):
+        return self.messages
+
+    def is_private_chat(self):
+        return not bool(self.group)
+
+    def is_admin(self):
+        return self.admin
+
+
+@pytest.fixture
+def plugin(monkeypatch, tmp_path):
+    p = load_plugin(monkeypatch, tmp_path)
+    p.config["image_output"] = False
+    return p
+
+
+def send(handler, event, *args):
+    return "\n".join(result[1] for result in asyncio.run(collect(handler(event, *args))))
+
+
+def player(uid="1234567", **kwargs):
+    return {"PlayerInfo": {"playerId": uid, "name": "示例玩家", "lv": 17, **kwargs}}
+
+
+def test_uid_query_does_not_bind_and_mention_checks_target(plugin):
+    plugin.query.api.player = AsyncMock(return_value=player())
+    plugin.query.api.display = AsyncMock(return_value={
+        "showData": {"player_id": "1234567", "statistics": {"fightCount": 20, "winFightCount": 15}}
+    })
+    owner = QQEvent()
+    assert "示例玩家" in send(plugin.uid_command, owner, "?1234567")
+    assert plugin.query.store.uid("qq:12345678") is None
+    assert "已保存" in send(plugin.uid_command, owner, "1234567")
+    other = QQEvent("98765432", mentions=["22222222", "12345678"])
+    assert "75.0%" in send(plugin.player_data, other)
+    plugin.query.api.display.assert_awaited_once_with(plugin.query.bot_id, "1234567")
+    assert "只能指定一名" in send(plugin.player_data, QQEvent(mentions=["98765432", "12345678"]))
+
+
+def test_confirm_login_town_and_rank_are_scoped_to_requester(plugin):
+    owner = QQEvent(group="")
+    other = QQEvent(sender="98765432", group="")
+    api = plugin.query.api
+    api.login_url = AsyncMock(return_value="https://api-astral-party.seewhyran.top/?token=demo")
+    api.login = AsyncMock(return_value={
+        "account": {"playerId": "1234567", "nick": "小镇玩家"},
+        "player": {"roleCard": {"122": {"defId": 122, "fightCount": 8}}},
+    })
+    api.town = AsyncMock(return_value={"completed": 2, "score": 80})
+    assert "请在私聊" in send(plugin.user_login, QQEvent())
+    assert "完成后发送" in send(plugin.user_login, owner)
+    assert len(owner.sent) == 1 and not Path(owner.sent[0][1]).exists()
+    assert "先获取" in send(plugin.user_login, other, "确认")
+    assert "登录已确认" in send(plugin.user_login, owner, "确认")
+    assert "确认" in send(plugin.play_town, owner, "2")
+    api.town.assert_not_awaited()
+    assert "先私聊" in send(plugin.play_town, other, "确认")
+    assert "已完成 2 次" in send(plugin.play_town, owner, "确认")
+    assert "没有待确认" in send(plugin.play_town, owner, "确认")
+    api.town.assert_awaited_once_with("qq:12345678", 2)
+    assert "梅加斯" in send(plugin.player_fights, owner)
+    assert "8 场" in send(plugin.bot_ranking, owner, "梅加斯")
+    assert "解除" in send(plugin.user_login, owner, "退出")
+    assert "先私聊" in send(plugin.player_fights, owner)
+
+
+def test_recent_records_archive_across_refresh_and_paginate(plugin):
+    owner = QQEvent()
+    store = plugin.query.store
+    store.bind("qq:12345678", "1234567")
+    batches = []
+    for start in (1, 2):
+        batches.append({"showData": {"player_id": "1234567", "record": [
+            {"replayId": str(9100000000000000 + i), "time": 1700000000 + i, "heroId": 122,
+             "mapType": 2, "index": n} for n, i in enumerate(range(start + 9, start - 1, -1))
+        ]}})
+    plugin.query.api.display = AsyncMock(side_effect=[*batches, batches[-1]])
+    assert "最近 10 局" in send(plugin.player_matches, owner)
+    assert "最近 10 局" in send(plugin.player_matches, owner)
+    assert "已归档 11 局" in send(plugin.player_history, owner, "页", "2")
+    assert "9100000000000001" in send(plugin.player_history, owner, "2")
+    plugin.query.api.record = AsyncMock(return_value={"recordData": {
+        "playerId": "1234567", "name": "示例玩家", "heroId": 122, "gold": 101, "mapType": 2
+    }})
+    single = send(plugin.player_matches, owner, "0")
+    assert "9100000000000011" in single and "星币 101" in single
+    plugin.query.api.record.assert_awaited_once_with(plugin.query.bot_id, "1234567", 0)
+
+
+def test_hands_only_show_public_running_coop_and_preserve_missing_cards(plugin):
+    plugin.query.store.bind("qq:12345678", "1234567")
+    plugin.query.api.player = AsyncMock(return_value=player(roomId="1000001", roomServerId=203))
+    room = {
+        "id": "1000001", "mapType": 2, "state": "running", "players": [
+            {"nick": "A", "slot": 1, "hero": {"hero_id": 122, "cards": [{"cardId": 10003}, {"cardId": 10003}]}},
+            {"nick": "B", "slot": 2, "hero": {}},
+            {"nick": "C", "slot": 3, "hero": {"cards": []}},
+            {"nick": "D", "slot": 4, "hero": {"cards": [{"cardId": 10004}]}},
+        ]
+    }
+    plugin.query.api.room = AsyncMock(return_value={"room": room})
+    plugin.query.api.request = AsyncMock(return_value={"data": {"STRItem": {"10003": "示例牌"}}})
+    answer = send(plugin.player_hands, QQEvent())
+    assert "示例牌 ×2" in answer and "梅加斯" in answer
+    assert "手牌未公开" in answer and "空手牌" in answer
+    plugin.query.api.room.assert_awaited_once_with(plugin.query.bot_id, 1000001, 203)
+    room["mapType"] = 1
+    assert "未确认" in send(plugin.player_hands, QQEvent())
+    room["mapType"] = 2
+    room["state"] = "finish"
+    assert "没有进行中的对局" in send(plugin.player_hands, QQEvent())
+
+
+def test_four_unique_players_dispatch_once_and_owner_controls_group(plugin):
+    events = [QQEvent(str(10000000 + i)) for i in range(4)]
+    assert "1/4" in send(plugin.team_queue, events[0])
+    assert "1/4" in send(plugin.team_queue, events[0])
+    assert "2/4" in send(plugin.team_queue, events[1])
+    assert "3/4" in send(plugin.team_queue, events[2])
+    assert "发车" in send(plugin.team_queue, events[3])
+    assert "0/4" in send(plugin.team_queue, events[0], "列表")
+    assert "仅群主" in send(plugin.group_settings, events[0], "关闭", "等车")
+    events[0].message_obj.raw_message["sender"]["role"] = "owner"
+    assert "已关闭" in send(plugin.group_settings, events[0], "关闭", "等车")
+    assert "已在本群关闭" in send(plugin.team_queue, events[1])
+    assert "1/4" in send(plugin.team_queue, QQEvent(group="group-b"))
+
+
+def test_official_qq_login_identity_and_help_prefill(plugin):
+    openid = "0123456789ABCDEF0123456789ABCDEF"
+    event = QQEvent(openid, platform="qq_official")
+    plugin.config.update({"qq_official_app_id": "1234567890", "qq_help_buttons": True})
+    assert plugin.query.actor(event) == "openid:1234567890-" + openid
+    event.message_obj.raw_message = SimpleNamespace(id="message-1", group_openid="g-1")
+    send_mock = AsyncMock(return_value={"id": "sent"})
+    event.bot = SimpleNamespace(api=SimpleNamespace(post_group_message=send_mock))
+    assert send(plugin.help, event) == ""
+    first = send_mock.call_args.kwargs["keyboard"]["content"]["rows"][0]["buttons"][0]
+    assert first["action"]["type"] == 2 and first["action"]["enter"] is False
+    send_mock.side_effect = RuntimeError("feature unavailable")
+    assert "星趴详细帮助" in send(plugin.help, event)

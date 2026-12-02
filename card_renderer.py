@@ -112,3 +112,57 @@ def render_card(data, output_dir, font_path=""):
         Path(path).unlink(missing_ok=True)
         raise
     return path
+
+
+def render_query_card(title, subtitle, rows, output_dir, font_path=""):
+    """Render a paginated result with wrapped text for mobile devices."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    regular, bold = find_font(configured=font_path), find_font(True, font_path)
+    def font(path, size):
+        return ImageFont.truetype(path, size, index=2 if "NotoSansCJK" in path else 0)
+    title_font, label_font, text_font = font(bold, 37), font(bold, 26), font(regular, 22)
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    def wrap(value, typeface):
+        lines = []
+        for part in value.splitlines() or [""]:
+            line = ""
+            for char in part:
+                if line and probe.textlength(line + char, font=typeface) > 760:
+                    lines.append(line)
+                    line = char
+                else:
+                    line += char
+            lines.append(line)
+        return lines
+    header_lines = wrap(subtitle, text_font)
+    groups = [(wrap(label, label_font), wrap(value, text_font)) for label, value in rows]
+    top = 126 + 32 * len(header_lines)
+    height = top + sum(26 + 36 * len(labels) + 33 * len(values) for labels, values in groups) + 36
+    canvas = Image.new("RGB", (880, height), "#f9f2f7")
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((25, 24, 855, height - 24), radius=24, fill="#ffffff")
+    draw.rounded_rectangle((42, 42, 838, 108), radius=16, fill="#a24c90")
+    draw.text((62, 48), title, font=title_font, fill="#ffffff")
+    for index, line in enumerate(header_lines):
+        draw.text((60, 122 + index * 32), line, font=text_font, fill="#5c4860")
+    y = top
+    for labels, values in groups:
+        draw.line((60, y, 820, y), fill="#efd9ea", width=2)
+        y += 10
+        for label in labels:
+            draw.text((60, y), label, font=label_font, fill="#732d71")
+            y += 36
+        for line in values:
+            draw.text((60, y), line, font=text_font, fill="#212840")
+            y += 33
+        y += 16
+    output_dir.mkdir(parents=True, exist_ok=True)
+    fd, path = tempfile.mkstemp(prefix="query-", suffix=".png", dir=output_dir)
+    os.close(fd)
+    try:
+        canvas.save(path, "PNG", optimize=True)
+    except BaseException:
+        Path(path).unlink(missing_ok=True)
+        raise
+    return path

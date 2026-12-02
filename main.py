@@ -1,4 +1,5 @@
 import asyncio
+import random as rng
 from contextlib import suppress
 from pathlib import Path
 
@@ -10,6 +11,14 @@ from .catalog import CatalogError, CatalogStore, MODE_ALIASES, character_label, 
 from .cards import AvatarCache, TEMPLATE_PATH, prepare_card
 from .card_renderer import render_card
 from .roles import CompositionError, parse_composition
+from .query_commands import HELP as QUERY_HELP, QueryCommands, send_qq_help
+
+COOP_DIFFICULTIES = ("普通", "困难", "噩梦", "疯狂")
+# Regular difficulty for these bundled maps, independent of event-only Extreme modes.
+COOP_DIFFICULTY_MAPS = frozenset({
+    "星趴·梦想号", "御魂庆典", "水乡古镇", "魔法学院", "龙宫游乐园",
+    "幽魂暗巷", "园林中庭", "森秋幻境",
+})
 
 
 def parse_draw_args(first="", second="", allow_mode=True):
@@ -26,7 +35,7 @@ def parse_draw_args(first="", second="", allow_mode=True):
     return mode or "pve", composition
 
 
-@register("astral_party_random", "aurora4123", "《吉星派对》随机地图角色抽取", "1.3.0")
+@register("astral_party_random", "aurora4123", "《吉星派对》随机开局与游戏数据查询", "1.4.0")
 class MyPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -34,15 +43,18 @@ class MyPlugin(Star):
         self.catalog = CatalogStore(
             StarTools.get_data_dir("astrbot_plugin_astralparty") / "catalog.json"
         )
+        self.query = QueryCommands(self.catalog.cache_path.parent, config, self.catalog)
         self._update_task = None
         self.avatars = AvatarCache(self.catalog.cache_path.parent / "avatars")
         self._card_template = TEMPLATE_PATH.read_text(encoding="utf-8")
 
-    async def _reply_draw(self, event, text, characters=(), game_map=None, kind="random"):
+    async def _reply_draw(self, event, text, characters=(), game_map=None, kind="random", difficulty=""):
         if self.config.get("image_output", True):
             local_image = None
             try:
                 data = await prepare_card(characters, game_map, kind, self.avatars)
+                if difficulty:
+                    data["metadata"].insert(2, ("难度", difficulty))
                 try:
                     local_image = await asyncio.to_thread(
                         render_card, data, self.catalog.cache_path.parent / "renders",
@@ -70,6 +82,7 @@ class MyPlugin(Star):
         yield event.plain_result(text)
 
     async def initialize(self):
+        self.query.start()
         if self.config.get("auto_update", True):
             # Never delay plugin loading or draws while the wiki is unreachable.
             self._update_task = asyncio.create_task(self._auto_update())
@@ -98,6 +111,9 @@ class MyPlugin(Star):
     @filter.command("星趴角色")
     async def random_character(self, event: AstrMessageEvent):
         """随机一个已上线角色"""
+        if not self.query.enabled(event, "角色"):
+            yield event.plain_result("该功能已在本群关闭。")
+            return
         try:
             character = self.catalog.random_character()
             text = f"你抽取到的角色是：{character_label(character)}"
@@ -109,6 +125,9 @@ class MyPlugin(Star):
     @filter.command("星趴地图")
     async def random_map(self, event: AstrMessageEvent, mode: str = ""):
         """随机地图，可选：合作 / 对战 / 限时 / 全部"""
+        if not self.query.enabled(event, "地图"):
+            yield event.plain_result("该功能已在本群关闭。")
+            return
         try:
             game_map = self.catalog.random_map(
                 mode or "合作"
@@ -121,7 +140,10 @@ class MyPlugin(Star):
 
     @filter.command("星趴队伍")
     async def random_team(self, event: AstrMessageEvent, composition: str = "", extra: str = ""):
-        """随机四人队伍，可选：2辅2c / 1辅3c / 1辅1坦2c"""
+        """随机四人队伍，可选：2辅2c / 1辅3c"""
+        if not self.query.enabled(event, "队伍"):
+            yield event.plain_result("该功能已在本群关闭。")
+            return
         try:
             _, composition = parse_draw_args(composition, extra, allow_mode=False)
             team = self.catalog.team(composition=composition)
@@ -133,16 +155,23 @@ class MyPlugin(Star):
         except (CatalogError, CompositionError) as exc:
             yield event.plain_result(str(exc))
 
-    @filter.command("星趴随机")
+    @filter.command("星趴随机", alias={"趴随机"})
     async def random(self, event: AstrMessageEvent, mode: str = "", composition: str = ""):
-        """随机地图和队伍，例如：2辅2c，或 合作 1辅3c"""
+        """随机地图、合作难度和队伍，例如 2辅2c 或 合作 1辅3c。"""
+        if not self.query.enabled(event, "随机"):
+            yield event.plain_result("该功能已在本群关闭。")
+            return
         try:
             mode, composition = parse_draw_args(mode, composition)
             game_map = self.catalog.random_map(mode)
             team = self.catalog.team(composition=composition)
             names = "\n".join(character_label(c) for c in team)
-            text = f"你抽取到的地图是：{map_label(game_map)}\n队伍：\n{names}"
-            async for result in self._reply_draw(event, text, team, game_map):
+            difficulty = ""
+            if game_map["mode"] == "pve" and game_map["name"] in COOP_DIFFICULTY_MAPS:
+                difficulty = rng.choice(COOP_DIFFICULTIES)
+            difficulty_line = f"\n难度：{difficulty}" if difficulty else ""
+            text = f"你抽取到的地图是：{map_label(game_map)}{difficulty_line}\n队伍：\n{names}"
+            async for result in self._reply_draw(event, text, team, game_map, difficulty=difficulty):
                 yield result
         except (CatalogError, CompositionError) as exc:
             yield event.plain_result(str(exc))
@@ -153,26 +182,122 @@ class MyPlugin(Star):
         """管理员：立即同步图鉴"""
         yield event.plain_result(await self._refresh())
 
-    @filter.command("星趴数据")
+    @filter.command("星趴图鉴状态")
     async def catalog_status(self, event: AstrMessageEvent):
-        """查看数据时间、角色与地图数量"""
+        """查看数据时间、角色与地图数量。"""
         yield event.plain_result(self.catalog.status())
 
-    @filter.command("星趴帮助")
+    @filter.command("星趴帮助", alias={"星趴详细帮助"})
     async def help(self, event: AstrMessageEvent):
-        """查看插件用法"""
-        yield event.plain_result(
-            "/星趴角色：随机角色\n/星趴队伍 [组合]：四人队伍\n"
-            "/星趴地图 [合作/对战/限时/全部]\n"
-            "/星趴随机 [模式] [组合]\n"
-            "组合：2辅2c、1辅3c、1辅1坦2c、4c（共4人）\n"
-            "辅=辅助，c=输出，坦=生存，任=自由；攻/卡可分别指定攻击/卡牌输出\n"
-            "示例：/星趴随机 2辅2c；/星趴随机 合作 1辅3c\n"
-            "/星趴数据：查看数据状态\n/星趴更新：管理员同步图鉴\n"
-            "不指定模式时只抽合作地图；限时地图仅在已确认的开放时间内参与抽取。"
-        )
+        """查看星趴命令。"""
+        if self.config.get("qq_help_buttons", False) and await send_qq_help(event):
+            return
+        yield event.plain_result(QUERY_HELP)
+
+    @filter.regex(r"(?i)^/?uid\?[1-9][0-9]{0,19}$")
+    async def compact_uid_query(self, event: AstrMessageEvent):
+        value = event.get_message_str().strip().partition("?")[2]
+        async for result in self.query.run(event, "UID", ["?" + value]):
+            yield result
+
+    @filter.command("UID", alias={'uid', '星趴UID'})
+    async def uid_command(self, event: AstrMessageEvent, first: str = ""):
+        """绑定或查询游戏 UID。"""
+        async for result in self.query.run(event, "UID", [v for v in [first] if v]):
+            yield result
+
+    @filter.command("星趴数据")
+    async def player_data(self, event: AstrMessageEvent, first: str = ""):
+        """查询玩家数据。"""
+        async for result in self.query.run(event, "数据", [v for v in [first] if v]):
+            yield result
+
+    @filter.command("星趴战绩")
+    async def player_matches(self, event: AstrMessageEvent, first: str = "", second: str = ""):
+        """最近十局或指定单局战绩。"""
+        async for result in self.query.run(event, "战绩", [v for v in [first, second] if v]):
+            yield result
+
+    @filter.command("星趴历史战绩")
+    async def player_history(self, event: AstrMessageEvent, first: str = "", second: str = "", third: str = ""):
+        """分页查看本地历史战绩。"""
+        async for result in self.query.run(event, "历史战绩", [v for v in [first, second, third] if v]):
+            yield result
+
+    @filter.command("星趴手牌")
+    async def player_hands(self, event: AstrMessageEvent, first: str = ""):
+        """查看合作观战公开手牌。"""
+        async for result in self.query.run(event, "手牌", [v for v in [first] if v]):
+            yield result
+
+    @filter.command("星趴评分")
+    async def player_scores(self, event: AstrMessageEvent, first: str = "", second: str = ""):
+        """查询当前或指定单局评分。"""
+        async for result in self.query.run(event, "评分", [v for v in [first, second] if v]):
+            yield result
+
+    @filter.command("星趴登录", alias={'星趴其他端登录'})
+    async def user_login(self, event: AstrMessageEvent, first: str = ""):
+        """私聊授权游戏账户。"""
+        async for result in self.query.run(event, "登录", [v for v in [first] if v]):
+            yield result
+
+    @filter.command("星趴Bot登录", alias={'星趴bot登录'})
+    async def query_bot_login(self, event: AstrMessageEvent, first: str = ""):
+        """管理员私聊授权后台查询账号。"""
+        async for result in self.query.run(event, "Bot登录", [v for v in [first] if v]):
+            yield result
+
+    @filter.command("星趴小镇")
+    async def play_town(self, event: AstrMessageEvent, first: str = ""):
+        """在已授权账号执行小镇操作。"""
+        async for result in self.query.run(event, "小镇", [v for v in [first] if v]):
+            yield result
+
+    @filter.command("星趴场次")
+    async def player_fights(self, event: AstrMessageEvent):
+        """私聊查询已授权账号角色场次。"""
+        async for result in self.query.run(event, "场次", [v for v in [] if v]):
+            yield result
+
+    @filter.command("星趴排行")
+    async def group_ranking(self, event: AstrMessageEvent, first: str = ""):
+        """查询本群场次排行。"""
+        async for result in self.query.run(event, "排行", [v for v in [first] if v]):
+            yield result
+
+    @filter.command("星趴总排行")
+    async def bot_ranking(self, event: AstrMessageEvent, first: str = ""):
+        """查询本机器人收录的场次排行。"""
+        async for result in self.query.run(event, "总排行", [v for v in [first] if v]):
+            yield result
+
+    @filter.command("趴等车", alias={'星趴等车'})
+    async def team_queue(self, event: AstrMessageEvent, first: str = ""):
+        """四人拼车队列。"""
+        async for result in self.query.run(event, "等车", [v for v in [first] if v]):
+            yield result
+
+    @filter.command("星趴视奸", alias={'星趴关注'})
+    async def watch_players(self, event: AstrMessageEvent, first: str = "", second: str = "", third: str = ""):
+        """关注玩家状态。"""
+        async for result in self.query.run(event, "视奸", [v for v in [first, second, third] if v]):
+            yield result
+
+    @filter.command("星趴群视奸", alias={'星趴群关注'})
+    async def watch_group(self, event: AstrMessageEvent, first: str = "", second: str = ""):
+        """查询本群近期活跃的绑定玩家。"""
+        async for result in self.query.run(event, "群视奸", [v for v in [first, second] if v]):
+            yield result
+
+    @filter.command("趴管理", alias={'星趴管理'})
+    async def group_settings(self, event: AstrMessageEvent, first: str = "", second: str = ""):
+        """群内命令开关。"""
+        async for result in self.query.run(event, "管理", [v for v in [first, second] if v]):
+            yield result
 
     async def terminate(self):
+        await self.query.close()
         if self._update_task:
             self._update_task.cancel()
             with suppress(asyncio.CancelledError):

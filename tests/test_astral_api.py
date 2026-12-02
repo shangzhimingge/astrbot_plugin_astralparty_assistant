@@ -1,0 +1,71 @@
+import asyncio
+import importlib
+import sys
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parent))
+module = importlib.import_module(ROOT.name + ".astral_api")
+
+
+def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
+    key = "local-test-key"
+    monkeypatch.setenv("ASTRAL_PARTY_API_KEY", key)
+
+    async def exercise():
+        requests = []
+
+        async def mock(request):
+            authorization = request.headers.get("Authorization")
+            body = await request.json() if request.method == "POST" else dict(request.query)
+            requests.append((request.path, request.method, authorization, body))
+            if request.path == "/api/generate-token":
+                return web.json_response({"status": "success", "code": 0,
+                                          "url": "https://api-astral-party.seewhyran.top/?token=test"})
+            if body.get("params", {}).get("playerId") == "9000000":
+                return web.json_response({"status": "error", "code": 429, "msg": "sensitive test"})
+            return web.json_response({"status": "success", "code": 0, "data": {"ready": True}})
+
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", mock)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        monkeypatch.setattr(module, "BASE_URL", f"http://127.0.0.1:{port}")
+        api = module.AstralAPI()
+        bot_id = "bot:test-backend-session"
+        try:
+            await api.player(bot_id, "1234567")
+            await api.room(bot_id, 1000001, 203)
+            await api.record(bot_id, "1234567", 0)
+            await api.login("qq:12345678")
+            await api.town("qq:12345678", 2)
+            with pytest.raises(module.ApiError, match="域名"):
+                await api.login_url("qq:12345678")
+            with pytest.raises(module.ApiError, match="限流"):
+                await api.player(bot_id, "9000000")
+            with pytest.raises(module.ApiError, match="限流"):
+                await api.player(bot_id, "1234567")
+        finally:
+            await api.close()
+            await runner.cleanup()
+        assert all(header == "Bearer " + key for _, _, header, _ in requests)
+        assert [(path, method, body) for path, method, _, body in requests[:-1]] == [
+            ("/game-api/exec/RequestGetPlayerSimpleC2S", "POST",
+             {"user_id": bot_id, "params": {"playerId": "1234567"}}),
+            ("/game-api/exec/RequestWatchRefreshRoomStateC2S", "POST",
+             {"user_id": bot_id, "params": {"roomId": 1000001, "room_server_id": 203}}),
+            ("/game-api/exec/RequestGetPlayerFightRecordC2S", "POST",
+             {"user_id": bot_id, "params": {"playerId": "1234567", "index": 0}}),
+            ("/api/v1/user/game-login", "POST", {"user_id": "qq:12345678"}),
+            ("/game-api/start-single-game2", "POST", {"user_id": "qq:12345678", "count": 2}),
+            ("/api/generate-token", "GET", {"user_id": "qq:12345678"}),
+        ]
+        assert len(requests) == 7
+
+    asyncio.run(exercise())
