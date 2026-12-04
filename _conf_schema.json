@@ -1,4 +1,11 @@
 {
+  "api_key": {
+    "description": "星趴数据服务 API Key",
+    "type": "string",
+    "secret": true,
+    "default": "",
+    "hint": "仅用于服务端查询。填入 Bearer 后面的值，保存即可使用。"
+  },
   "image_output": {
     "description": "使用角色头像图片展示抽取结果",
     "type": "bool",

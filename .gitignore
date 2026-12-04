@@ -209,3 +209,6 @@ __marimo__/
 # Local test scratch
 .test-tmp/
 .sandbox-test-tmp*/
+
+# Private deployment credentials
+/.astralparty-api-key

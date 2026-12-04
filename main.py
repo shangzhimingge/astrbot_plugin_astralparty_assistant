@@ -10,6 +10,7 @@ from astrbot.api.star import Context, Star, StarTools, register
 from .catalog import CatalogError, CatalogStore, MODE_ALIASES, character_label, map_label
 from .cards import AvatarCache, TEMPLATE_PATH, prepare_card
 from .card_renderer import render_card
+from .config_view import PRIVATE_KEY_PATH, import_private_key, register_settings_page
 from .roles import CompositionError, parse_composition
 from .query_commands import HELP as QUERY_HELP, QueryCommands, send_qq_help
 
@@ -35,7 +36,7 @@ def parse_draw_args(first="", second="", allow_mode=True):
     return mode or "pve", composition
 
 
-@register("astral_party_random", "aurora4123", "《吉星派对》随机开局与游戏数据查询", "1.4.0")
+@register("astral_party_random", "aurora4123", "《吉星派对》随机开局与游戏数据查询", "1.5.0")
 class MyPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -45,8 +46,10 @@ class MyPlugin(Star):
         )
         self.query = QueryCommands(self.catalog.cache_path.parent, config, self.catalog)
         self._update_task = None
+        self._catalog_settings_changed = asyncio.Event()
         self.avatars = AvatarCache(self.catalog.cache_path.parent / "avatars")
         self._card_template = TEMPLATE_PATH.read_text(encoding="utf-8")
+        register_settings_page(context, config, self.query.api, self.apply_settings)
 
     async def _reply_draw(self, event, text, characters=(), game_map=None, kind="random", difficulty=""):
         if self.config.get("image_output", True):
@@ -82,10 +85,21 @@ class MyPlugin(Star):
         yield event.plain_result(text)
 
     async def initialize(self):
+        try:
+            import_private_key(self.config, PRIVATE_KEY_PATH)
+        except (OSError, ValueError):
+            logger.warning("星趴预配置导入失败，请在插件设置中检查 API Key 与数据目录权限。")
         self.query.start()
-        if self.config.get("auto_update", True):
-            # Never delay plugin loading or draws while the wiki is unreachable.
-            self._update_task = asyncio.create_task(self._auto_update())
+        # Never delay plugin loading or draws while the wiki is unreachable.
+        self._update_task = asyncio.create_task(self._auto_update())
+
+    async def apply_settings(self, changes):
+        if changes.keys() & {"auto_update", "update_interval_hours"}:
+            self._catalog_settings_changed.set()
+        if changes.keys() & {"api_key", "auto_archive_matches"}:
+            if not self.config.get("auto_archive_matches") or not self.query.api.api_key:
+                await self.query.stop_archive()
+            self.query.start()
 
     async def _refresh(self):
         result = await self.catalog.refresh()
@@ -98,15 +112,22 @@ class MyPlugin(Star):
         return result
 
     async def _auto_update(self):
+        settings_changed = self._catalog_settings_changed
         while True:
+            settings_changed.clear()
+            if not self.config.get("auto_update", True):
+                await settings_changed.wait()
+                continue
             await self._refresh()
-            try:
-                hours = float(self.config.get("update_interval_hours", 24))
-                if not 1 <= hours <= 720:
+            while self.config.get("auto_update", True):
+                settings_changed.clear()
+                hours = self.config.get("update_interval_hours", 24)
+                if type(hours) is not int or not 1 <= hours <= 720:
                     hours = 24
-            except (TypeError, ValueError):
-                hours = 24
-            await asyncio.sleep(hours * 3600)
+                try:
+                    await asyncio.wait_for(settings_changed.wait(), timeout=hours * 3600)
+                except asyncio.TimeoutError:
+                    break
 
     @filter.command("星趴角色")
     async def random_character(self, event: AstrMessageEvent):

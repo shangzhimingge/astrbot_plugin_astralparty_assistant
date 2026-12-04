@@ -1,10 +1,14 @@
 name: astrbot_plugin_astralparty
 display_name: 《吉星派对》助手
 desc: 《吉星派对》随机开局、账号查询、图片战绩、合作观战手牌与群内组队。
-version: v1.4.0
+version: v1.5.0
 author: aurora4123 
 repo: https://github.com/shangzhimingge/astrbot_plugin_astralparty_assistant
 support_platforms:
   - aiocqhttp
   - qq_official
-
+views:
+  - name: settings
+    target: plugin_page
+    title: 星趴设置
+    description: 配置游戏查询、随机图片、图鉴同步和 QQ 官机功能。

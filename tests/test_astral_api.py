@@ -13,7 +13,7 @@ module = importlib.import_module(ROOT.name + ".astral_api")
 
 def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
     key = "local-test-key"
-    monkeypatch.setenv("ASTRAL_PARTY_API_KEY", key)
+    config = {"api_key": key}
 
     async def exercise():
         requests = []
@@ -37,7 +37,7 @@ def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
         await site.start()
         port = runner.addresses[0][1]
         monkeypatch.setattr(module, "BASE_URL", f"http://127.0.0.1:{port}")
-        api = module.AstralAPI()
+        api = module.AstralAPI(config)
         bot_id = "bot:test-backend-session"
         try:
             await api.player(bot_id, "1234567")
@@ -45,6 +45,7 @@ def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
             await api.record(bot_id, "1234567", 0)
             await api.login("qq:12345678")
             await api.town("qq:12345678", 2)
+            config["api_key"] = "rotated-test-key"
             with pytest.raises(module.ApiError, match="域名"):
                 await api.login_url("qq:12345678")
             with pytest.raises(module.ApiError, match="限流"):
@@ -54,7 +55,9 @@ def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
         finally:
             await api.close()
             await runner.cleanup()
-        assert all(header == "Bearer " + key for _, _, header, _ in requests)
+        assert [header for _, _, header, _ in requests] == [
+            *(["Bearer " + key] * 5), "Bearer rotated-test-key", "Bearer rotated-test-key",
+        ]
         assert [(path, method, body) for path, method, _, body in requests[:-1]] == [
             ("/game-api/exec/RequestGetPlayerSimpleC2S", "POST",
              {"user_id": bot_id, "params": {"playerId": "1234567"}}),

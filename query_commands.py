@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import time
 from collections import Counter
+from contextlib import suppress
 from pathlib import Path
 
 from .astral_api import ApiError, AstralAPI
@@ -119,7 +120,7 @@ class QueryCommands:
         self.config = config
         self.catalog = catalog
         self.store = QueryStore(data_dir / "player_data.sqlite3")
-        self.api = AstralAPI()
+        self.api = AstralAPI(config)
         self.pending = {}
         self.queue = {}
         self.group_scans = {}
@@ -666,16 +667,18 @@ class QueryCommands:
             await asyncio.sleep(3600)
 
     def start(self):
-        if self.config.get("auto_archive_matches", False) and os.environ.get("ASTRAL_PARTY_API_KEY", "").strip():
+        if self.archiver is None and self.config.get("auto_archive_matches", False) and self.api.api_key:
             self.archiver = asyncio.create_task(self.archive())
 
-    async def close(self):
+    async def stop_archive(self):
         if self.archiver:
-            self.archiver.cancel()
-            try:
-                await self.archiver
-            except asyncio.CancelledError:
-                pass
+            task, self.archiver = self.archiver, None
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    async def close(self):
+        await self.stop_archive()
         await self.api.close()
 
 

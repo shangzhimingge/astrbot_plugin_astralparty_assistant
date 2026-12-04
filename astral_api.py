@@ -1,7 +1,7 @@
 """Client for the documented Astral Party HTTP API."""
 import asyncio
 import json
-import os
+import re
 from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
@@ -24,8 +24,18 @@ class ApiError(ValueError):
     pass
 
 
+def normalize_api_key(value):
+    if not isinstance(value, str):
+        raise ValueError("API Key 必须是文本。")
+    value = value.strip()
+    if value and (len(value) > 4096 or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value)):
+        raise ValueError("请只填写 Bearer 后面的 API Key。")
+    return value
+
+
 class AstralAPI:
-    def __init__(self):
+    def __init__(self, config):
+        self.config = config
         self.http = None
         self.locks = WeakValueDictionary()
         self.slots = asyncio.Semaphore(3)
@@ -35,12 +45,19 @@ class AstralAPI:
         if self.http is not None:
             await self.http.close()
 
+    @property
+    def api_key(self):
+        try:
+            return normalize_api_key(self.config.get("api_key", ""))
+        except ValueError:
+            return ""
+
     async def request(self, path, *, body=None, query=None, timeout=20):
-        key = os.environ.get("ASTRAL_PARTY_API_KEY", "").strip()
-        if not key:
-            raise ApiError("未配置星趴查询服务。请联系管理员设置 ASTRAL_PARTY_API_KEY。")
         loop = asyncio.get_running_loop()
         async with self.slots:
+            key = self.api_key
+            if not key:
+                raise ApiError("未配置星趴查询服务。请在 AstrBot 的星趴设置或插件配置中保存 API Key。")
             if loop.time() < self.retry_at:
                 raise ApiError(ERRORS[429])
             if self.http is None or self.http.closed:

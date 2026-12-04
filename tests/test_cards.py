@@ -115,7 +115,7 @@ def test_rejects_untrusted_avatar_urls(url):
     assert not cards.trusted_avatar_url(url)
 
 
-def load_plugin(monkeypatch, tmp_path):
+def load_plugin(monkeypatch, tmp_path, *, context=None, config=None):
     api = types.ModuleType("astrbot.api")
     api.AstrBotConfig = dict
     api.logger = logging.getLogger("test")
@@ -143,7 +143,7 @@ def load_plugin(monkeypatch, tmp_path):
     module = importlib.import_module(name)
     # Exercise HTML service fallback independently of the host's font set.
     monkeypatch.setattr(module, "render_card", lambda *a, **kw: (_ for _ in ()).throw(OSError("no local font")))
-    return module.MyPlugin(None, {"auto_update": False})
+    return module.MyPlugin(context, {"auto_update": False} if config is None else config)
 
 
 class Event:

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>星趴设置</title>
+    <link rel="stylesheet" href="./style.css">
+  </head>
+  <body>
+    <main class="settings">
+      <header class="hero">
+        <div>
+          <p class="product">吉星派对 · AstrBot</p>
+          <h1>星趴设置</h1>
+        </div>
+        <div id="api-status" class="status-chip">读取设置中</div>
+      </header>
+      <form id="settings-form">
+        <fieldset id="fields" class="sections" disabled>
+          <section class="panel query" aria-labelledby="query-heading">
+            <h2 id="query-heading">游戏查询</h2>
+            <label for="api-key" class="field-label">数据服务 API Key</label>
+            <div class="key-field">
+              <input id="api-key" name="api_key" type="password" maxlength="4096"
+                     autocomplete="new-password" spellcheck="false" aria-describedby="key-hint">
+              <button type="button" id="clear-key" class="text-button" hidden>清除</button>
+            </div>
+            <p id="key-hint" class="hint">填写 API 文档中 Bearer 后的值。</p>
+            <div class="row">
+              <label for="archive">
+                <span>自动归档战绩</span>
+                <small>后台保存已绑定玩家的近期战绩。</small>
+              </label>
+              <input id="archive" name="auto_archive_matches" type="checkbox" role="switch">
+            </div>
+          </section>
+
+          <section class="panel catalog" aria-labelledby="catalog-heading">
+            <h2 id="catalog-heading">随机与图鉴</h2>
+            <div class="row">
+              <label for="image-output">
+                <span>图片输出</span>
+                <small>使用带角色头像的卡片展示结果。</small>
+              </label>
+              <input id="image-output" name="image_output" type="checkbox" role="switch">
+            </div>
+            <label class="field-label" for="font-path">中文字体路径</label>
+            <input id="font-path" name="font_path" type="text" maxlength="4096" placeholder="留空自动查找">
+            <div class="row">
+              <label for="auto-update">
+                <span>自动同步图鉴</span>
+                <small>后台更新角色和地图。</small>
+              </label>
+              <input id="auto-update" name="auto_update" type="checkbox" role="switch">
+            </div>
+            <div class="row compact">
+              <label for="interval">同步间隔</label>
+              <div class="units">
+                <input id="interval" name="update_interval_hours" type="number" min="1" max="720" step="1" required aria-describedby="hours">
+                <span id="hours">小时</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel qq" aria-labelledby="qq-heading">
+            <h2 id="qq-heading">QQ 官机</h2>
+            <label class="field-label" for="app-id">机器人 AppID</label>
+            <input id="app-id" name="qq_official_app_id" type="text" maxlength="4096"
+                   autocomplete="off" placeholder="OneBot 可留空">
+            <div class="row">
+              <label for="help-buttons">
+                <span>帮助页指令按钮</span>
+                <small>需要 QQ Markdown 和自定义按钮权限。</small>
+              </label>
+              <input id="help-buttons" name="qq_help_buttons" type="checkbox" role="switch">
+            </div>
+          </section>
+        </fieldset>
+        <footer class="form-actions">
+          <p class="feedback" id="feedback" role="status" aria-live="polite">正在读取插件配置…</p>
+          <button type="button" id="reload" class="button secondary">刷新</button>
+          <button type="submit" id="save" class="button primary" disabled>保存设置</button>
+        </footer>
+      </form>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

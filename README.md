@@ -1,6 +1,6 @@
 # 《吉星派对》助手
 
-当前版本：**v1.4.0** · [更新日志](CHANGELOG.md)
+当前版本：**v1.5.0** · [更新日志](CHANGELOG.md)
 
 随机抽取地图和阵容，绑定游戏 UID、查询战绩和合作观战手牌，支持群内等车和场次排行。
 
@@ -62,11 +62,11 @@
 
 ### 配置查询账号
 
-1. 在运行 **AstrBot 的进程或容器**中，将数据服务签发的 API Key 设置为环境变量 `ASTRAL_PARTY_API_KEY`，然后重启 AstrBot。服务地址是 `https://api-astral-party.seewhyran.top`。
+1. 在 AstrBot WebUI 打开「插件 → 《吉星派对》助手 → 星趴设置」，在「游戏查询」中设置 API Key 并保存。也可以通过插件配置齿轮保存同一项。保存后即可使用，无需环境变量或重启 AstrBot。预配置安装包会在首次加载时填入这项，已有 Key 会保留。服务地址是 `https://api-astral-party.seewhyran.top`。
 2. 管理员私聊发送 `/星趴Bot登录`，用专用的游戏查询账号完成授权，再私聊发送 `/星趴Bot登录 确认`。插件在本地生成并持久保存一个随机 Bot 会话 ID。如需沿用已授权的 ID，可设置 `ASTRAL_PARTY_BOT_ID`，格式为 `bot:<随机字符串>`。
 3. 群友发送 `/UID 游戏UID` 绑定查询目标。玩家资料、近期战绩和合作观战手牌由查询账号获取，群友可以直接使用。需要登录的命令走个人授权，登录与重新取场次可能使当前游戏客户端下线。
 
-OneBot 使用 QQ 号标识用户，QQ 官机使用 AppID 与 AstrBot 收到的 OpenID。登录链接只发给请求的私聊。登录页能选择的渠道由服务决定，插件支持将 Steam、TapTap、Bilibili、WeGame、安卓作为选项提示。请用服务签发的 Key 配置，切勿提交到仓库或发到群内。
+OneBot 使用 QQ 号标识用户，QQ 官机使用 AppID 与 AstrBot 收到的 OpenID。登录链接只发给请求的私聊。登录页能选择的渠道由服务决定，插件支持将 Steam、TapTap、Bilibili、WeGame、安卓作为选项提示。星趴设置页只显示 Key 是否已配置，留空保留当前值。公开版本的 Key 默认为空，请使用你有权使用的 Key；含预配置 Key 的安装包仅用于私有部署。
 
 ### 指令
 
@@ -119,10 +119,11 @@ Python 3.10+、AstrBot 4.x（需要支持 `AstrBotConfig` 和 `StarTools.get_dat
 
 将整个插件目录放入 AstrBot 的 `data/plugins/astrbot_plugin_astralparty`，随后重载插件。升级时请复制整个目录，包含 `card_renderer.py`、`cards.py`、`templates/` 和 `data/avatars/` 等新增文件。
 
-插件配置面板：
+AstrBot 4.30+ 支持独立的「星趴设置」页。它与插件配置面板读写同一份设置，刷新页面可以看到在另一处保存的内容。旧版 AstrBot 可以使用内置插件配置。
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
+| `api_key` | 空 | 星趴数据服务 Bearer Key，保存后生效 |
 | `image_output` | `true` | 图片展示抽取结果，关闭后使用文字 |
 | `font_path` | 空 | 自动查找中文字体，也可填写已有字体文件路径 |
 | `auto_update` | `true` | 加载后后台同步，不阻塞抽取 |
