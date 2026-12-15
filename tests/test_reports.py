@@ -49,6 +49,7 @@ def test_rejected_help_image_uses_text(plugin):
     event = QQEvent()
     event.send = AsyncMock(side_effect=ValueError("failed"))
     text = send(plugin.help, event)
+    assert "最近结束的一局" in text and "/星趴评分 1" in text and "进行中的合作对局" in text
     assert "/星趴详细帮助" in text and "/星趴排行 全角色" in text
     assert not list((plugin.query.data_dir / "renders").glob("*.png"))
 

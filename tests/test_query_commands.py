@@ -408,31 +408,72 @@ def api_error(code):
     return import_module(cards.__package__ + ".astral_api").ApiError("请求错误", code)
 
 
-def test_score_retries_only_room_and_uses_nested_stats(plugin):
+def test_score_latest_uses_time_not_index_or_room_and_retries_only_record(plugin):
     q = plugin.query
-    q.api.player = AsyncMock(return_value=player(roomId=123, roomServerId=2))
-    q.api.room = AsyncMock(side_effect=[api_error(502), {"mapType": 4, "players": [
+    q.store.bind("qq:12345678", "1234567")
+    q.api.player = AsyncMock()
+    q.api.room = AsyncMock()
+    q.api.display = AsyncMock(return_value={"showData": {"player_id": "1234567", "record": [
+        {"time": "1797100000000", "index": 9}, {"time": "1797200000", "index": 3},
+        {"time": "1797150000", "index": 0}]}})
+    q.api.record = AsyncMock(side_effect=[api_error(502), {"recordData": [
         {"nick": "A", "hero": {"achieve": {"totalDamage": 30}}},
         {"nick": "B", "hero": {"stats": {"totalDamage": 70}}},
     ]}])
-    result = send(plugin.player_scores, QQEvent(), "1234567")
+    result = send(plugin.player_scores, QQEvent())
+    assert "最近一局" in result and "战绩编号 3" in result
     assert "贡献评分 30.0" in result and "贡献评分 70.0" in result
-    q.api.player.assert_awaited_once()
-    assert q.api.room.await_count == 2
+    q.api.display.assert_awaited_once_with(q.bot_id, "1234567")
+    assert [c.args for c in q.api.record.await_args_list] == [(q.bot_id, "1234567", 3)] * 2
+    q.api.player.assert_not_awaited()
+    q.api.room.assert_not_awaited()
 
 
 @pytest.mark.parametrize("code,attempts", [(503, 2), (429, 1), (401, 1)])
-def test_score_failure_no_history_substitution(plugin, code, attempts):
+def test_score_failure_no_room_substitution(plugin, code, attempts):
     q = plugin.query
-    q.api.player = AsyncMock(side_effect=api_error(code))
+    q.api.display = AsyncMock(side_effect=api_error(code))
     q.api.record = AsyncMock()
+    q.api.player = AsyncMock()
     result = send(plugin.player_scores, QQEvent(), "1234567")
-    assert q.api.player.await_count == attempts
+    assert q.api.display.await_count == attempts
     q.api.record.assert_not_awaited()
+    q.api.player.assert_not_awaited()
     if attempts == 2:
-        assert "玩家房间" in result and "503" in result and "星趴评分 序号" in result
+        assert "近期战绩" in result and "503" in result and "星趴评分 序号" in result
     else:
         assert "请求错误" in result
+
+
+@pytest.mark.parametrize("records,expected", [
+    ([], "暂无已结束"),
+    ([{"time": 1}, {"time": 1}], "时间缺失或并列"),
+    ([{"time": 1}, {}], "时间缺失或并列"),
+])
+def test_latest_score_no_guess(plugin, records, expected):
+    q = plugin.query
+    q.api.display = AsyncMock(return_value={"record": records})
+    q.api.record = AsyncMock()
+    assert expected in send(plugin.player_scores, QQEvent(), "1234567")
+    q.api.record.assert_not_awaited()
+
+
+def test_latest_score_rejects_changed_replay_and_respects_mention(plugin):
+    q = plugin.query
+    q.store.bind("qq:98765432", "1234567")
+    q.api.display = AsyncMock(return_value={"record": [{"index": 0, "replayId": "111"}]})
+    q.api.record = AsyncMock(return_value={"replayId": "222", "players": [{"name": "A", "rating": 7}]})
+    assert "战绩已更新" in send(plugin.player_scores, QQEvent(mentions=["98765432"]))
+    q.api.record.assert_awaited_once_with(q.bot_id, "1234567", 0)
+
+
+def test_default_score_diagnostic_uses_latest(plugin):
+    q = plugin.query
+    q.store.bind("qq:12345678", "1234567")
+    q.api.display = AsyncMock(return_value={"record": [{"time": 1}, {"time": 2}]})
+    q.api.record = AsyncMock(return_value={"recordData": [{"playerId": "1234567"}]})
+    assert "评分诊断" in send(plugin.player_scores, QQEvent(group=""), "诊断")
+    q.api.record.assert_awaited_once_with(q.bot_id, "1234567", 1)
 
 
 def test_score_by_index_direct_record(plugin):
@@ -499,16 +540,15 @@ def test_scores_do_not_mix_scales_or_pick_tied_mvp(plugin, rating):
         assert "游戏返回评分 —" in result
 
 
-def test_live_hero_cond_fields_and_no_invented_gold(plugin):
+def test_hero_cond_fields_and_no_invented_gold(plugin):
     q = plugin.query
-    q.api.player = AsyncMock(return_value=player(roomId=123, roomServerId=2))
-    q.api.room = AsyncMock(return_value={"mapType": 4, "players": [
+    q.api.record = AsyncMock(return_value={"recordData": [
         {"nick": "A", "hero": {"hero_id": 108, "gold": 18, "cond": {
             "kill_count": 0, "total_die": 0, "total_damage": 38, "total_injured": 4,
             "treatment_score": 26, "gold": 83, "transfer_gold": 30}}},
         {"nick": "B", "hero": {"hero_id": 109, "gold": 49, "cond": {"totalDamage": 62}}},
     ]})
-    result = send(plugin.player_scores, QQEvent(), "1234567")
+    result = send(plugin.player_scores, QQEvent(), "1234567", "1")
     assert "贡献评分 62.00 / 100 · MVP" in result
     assert "击杀 0 | 死亡 0 | 输出 38 | 承伤 4 | 治疗 26 | 金币 83 | 转账 30" in result
     assert "金币 —" in result and "金币 49" not in result
@@ -556,7 +596,7 @@ def test_live_score_diagnostic_counts_zero_and_omits_values(plugin):
         {"nick": "私密昵称", "hero": {"cond": {"totalDie": 0, "totalDamage": 91234}}},
         {"nick": "其他队员", "rating": 7.65},
     ]})
-    result = send(plugin.player_scores, QQEvent(group=""), "诊断")
+    result = send(plugin.player_scores, QQEvent(group=""), "诊断", "实时")
     assert "个人评分 1/2" in result and "死亡 1/2" in result and "输出 1/2" in result
     assert "players[].hero.cond.totalDamage:int" in result
     assert all(value not in result for value in ("私密昵称", "91234", "7.65", "其他队员"))

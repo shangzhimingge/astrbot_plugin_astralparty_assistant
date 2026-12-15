@@ -33,13 +33,15 @@ HELP = """🌟 星趴详细帮助
 地图与阵容｜/星趴随机 [模式] [组合]
 UID 绑定｜/UID <游戏UID>　/UID 解绑
 战绩查询｜/星趴战绩 [UID/@] [0–9]
-合作观战手牌｜/星趴手牌 [UID/@]
+合作观战手牌｜/星趴手牌 [UID/@] 查看进行中的合作对局
 群内等车｜/趴等车 [加入/退出/列表]
 场次排行｜/星趴排行 [角色名]　/星趴总排行 [角色名]
 
 单项抽取：/星趴角色　/星趴地图 [模式]　/星趴队伍 2辅2c
 资料：/uid?<游戏UID> 仅查　/星趴数据 [UID/@]
-对局：/星趴历史战绩 [UID/@] [页 N]　/星趴评分 [UID/@] [0–9]
+对局：/星趴历史战绩 [UID/@] [页 N]
+评分：/星趴评分 查最近结束的一局；/星趴评分 1 查战绩图中编号 1（0–9）
+私聊诊断：/星趴评分 诊断 [0–9/实时]
 群聊或私聊：/星趴登录 [确认/退出]　/星趴其他端登录　/星趴场次
 私聊：/星趴小镇 [次数]（需确认）
 关注：/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
@@ -519,27 +521,47 @@ class QueryCommands:
                     raise ApiError(f"{stage}请求失败（{exc.code}），已重试一次。{hint}", exc.code) from None
                 await asyncio.sleep(0.6)
 
+    async def latest_match(self, uid):
+        display = await self.score_read("近期战绩", self.display, uid)
+        recent = recent_matches(display, self.hero_name, uid, self.map_names)
+        if not recent:
+            raise ApiError("暂无已结束的对局，请在结算后再试。")
+        # The API index is a lookup key, not a chronological rank.
+        newest = max(recent, key=lambda row: row["time"])
+        if len(recent) > 1 and (not all(row["time"] for row in recent) or
+                                sum(row["time"] == newest["time"] for row in recent) > 1):
+            raise ApiError("战绩时间缺失或并列，请发 /星趴战绩 查看编号，再用 /星趴评分 编号 查询。")
+        return newest
+
     async def scores(self, event, args):
         diagnostic = args[:1] == ["诊断"]
         if diagnostic:
             require_private(event)
-        target, index = match_args(args[1:] if diagnostic else args)
+            args = args[1:]
+        live = diagnostic and args == ["实时"]
+        target, index = match_args([] if live else args)
         if diagnostic and (target or mention_of(event)):
-            raise ValueError("请私聊发送 /星趴评分 诊断 [0–9]，仅检查自己的绑定。")
+            raise ValueError("请私聊发送 /星趴评分 诊断 [0–9/实时]，仅检查自己的绑定。")
         uid = self.target(event, target)
-        if index is None:
-            subtitle = f"UID {uid} · 当前合作对局"
+        if live:
             data, _ = await self.snapshot(uid, scoring=True)
             records = player_rows(first(data, "players", "Players"), self.hero_name, data.get("achieve"))
-        else:
-            # Query the selected record directly, without an unrelated catalog or profile refresh.
-            data = await self.score_read("单局战绩", self.api.record, self.bot_id, uid, index)
-            records = detail_match(data, self.hero_name, uid, self.map_names)["players"]
-            subtitle = f"UID {uid} · 战绩编号 {index}"
+            return score_diagnostic(data, records)
+
+        latest = await self.latest_match(uid) if index is None else None
+        if latest:
+            index = latest["index"]
+        data = await self.score_read("单局战绩", self.api.record, self.bot_id, uid, index)
+        detail = detail_match(data, self.hero_name, uid, self.map_names)
+        if latest and latest["replay"] and detail["replay"] and latest["replay"] != detail["replay"]:
+            raise ApiError("查询期间战绩已更新，请重新发送 /星趴评分。")
+        records = detail["players"]
         if not records:
             raise ApiError("接口未返回可用于评分的玩家数据。")
         if diagnostic:
             return score_diagnostic(data, records)
+        prefix = "最近一局 · " if latest else ""
+        subtitle = f"UID {uid} · {prefix}战绩编号 {index}"
         return self.score_report(records, subtitle, uid)
 
     @staticmethod

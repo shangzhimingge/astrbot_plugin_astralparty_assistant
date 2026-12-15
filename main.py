@@ -219,7 +219,7 @@ class MyPlugin(Star):
 
     @filter.command("星趴评分", alias={"趴评分"})
     async def player_scores(self, event: AstrMessageEvent, first: str = "", second: str = ""):
-        """查询当前或指定单局评分。"""
+        """默认查询最近结束的一局，指定 0–9 则按战绩图编号查询。"""
         async for result in self.query.run(event, "评分", [v for v in [first, second] if v]):
             yield result
 
