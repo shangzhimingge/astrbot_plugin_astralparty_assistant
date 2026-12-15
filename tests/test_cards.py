@@ -240,3 +240,26 @@ def test_plugin_falls_back_to_original_draw(monkeypatch, tmp_path, failure):
     assert "橘雪莉" in result[0][1]
     if failure == "disabled":
         plugin.html_render.assert_not_called()
+
+
+def test_hand_card_theme_and_wrapping(tmp_path, monkeypatch):
+    from PIL import Image, ImageColor
+    try:
+        font = cards.find_font()
+    except OSError:
+        pytest.skip("No CJK font")
+    lines = []
+    original = cards.Sheet.text
+
+    def capture(sheet, x, y, value, *args, **kwargs):
+        if "×" in value:
+            lines.append(value)
+        return original(sheet, x, y, value, *args, **kwargs)
+
+    monkeypatch.setattr(cards.Sheet, "text", capture)
+    names = [f"示例卡牌名称 ×{n}" for n in range(1, 9)]
+    path = cards.render_query_card("星趴实时手牌", "观战快照", [("玩家", "、".join(names))], tmp_path, font)
+    assert len(lines) > 1 and "、".join(lines) == "、".join(names)
+    with Image.open(path) as image:
+        assert image.getpixel((0, 0)) == ImageColor.getrgb(cards.PAPER)
+        assert image.getpixel((60, 80)) == ImageColor.getrgb(cards.PINK)

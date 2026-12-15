@@ -6,6 +6,7 @@ import io
 import os
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -16,7 +17,13 @@ from .feeds import read_resource, trusted_avatar_url
 ROOT = Path(__file__).parent
 ASSET_ROOT = ROOT / "data" / "avatars"
 TEMPLATE_PATH = ROOT / "templates" / "party.html"
-INK, SEA, GOLD, PAPER = "#143449", "#006D72", "#FBC56B", "#F0F5F4"
+INK = "#192944"
+GRAY = "#586981"
+ROSE = "#C43362"
+PINK = "#FF759D"
+LINE = "#E6E8F0"
+PAPER = "#F6F5F9"
+WHITE = "#FFFFFF"
 
 
 def download_avatar(url):
@@ -101,22 +108,33 @@ def find_font(custom=""):
 
 
 class Sheet:
-    def __init__(self, font, height, title):
+    def __init__(self, font, width, height, title, subtitle):
         self.font = font
-        self.image = Image.new("RGB", (960, height), PAPER)
+        self.image = Image.new("RGB", (width, height), PAPER)
         self.pen = ImageDraw.Draw(self.image)
-        self.pen.rectangle((0, 0, 960, 172), fill=INK)
-        self.label(48, 40, "ASTRAL PARTY     /     ASSISTANT", 22, GOLD)
-        self.label(46, 106, title, 48, "white")
+        self.face = lru_cache(24)(lambda size: ImageFont.truetype(font, size))
+        self.box(28, 26, width - 56, 154)
+        self.pen.rounded_rectangle((56, 58, 66, 111), 5, fill=PINK)
+        self.text(88, 82, title, 43, INK, width - 154, bold=True)
+        self.text(58, 140, subtitle, 26, GRAY, width - 115)
+        self.text(width//2, height-34, "吉星派对助手    /    ASTRAL PARTY", 21, GRAY, anchor="mm")
 
-    def label(self, x, y, value, size, color=INK, width=860):
-        face = ImageFont.truetype(self.font, size)
-        value = str(value).replace("\n", " ")[:120]
+    def box(self, x, y, w, h, color=WHITE, edge=LINE):
+        self.pen.rounded_rectangle((x, y, x+w, y+h), 24, fill=color, outline=edge, width=2)
+
+    def text(self, x, y, value, size=26, color=INK, width=600, anchor="lm", bold=False):
+        face = self.face(size)
+        value = str(value).replace("\n", " ")[:150]
         if face.getlength(value) > width:
-            while value and face.getlength(value + "…") > width:
-                value = value[:-1]
-            value += "…"
-        self.pen.text((x, y), value, fill=color, font=face, anchor="lm")
+            lo, hi = 0, len(value)
+            while lo < hi:
+                n = (lo + hi + 1)//2
+                if face.getlength(value[:n]+"…") <= width:
+                    lo = n
+                else:
+                    hi = n-1
+            value = value[:lo]+"…"
+        self.pen.text((x,y), value, font=face, fill=color, anchor=anchor, stroke_width=int(bold))
 
     def export(self, folder):
         return export_png(self.image, folder)
@@ -136,27 +154,28 @@ def export_png(image, folder):
 
 def render_card(data, output_dir, font_path=""):
     entries = data["slots"]
-    sheet = Sheet(find_font(font_path), 366 + 248 * len(entries), data["title"])
+    start = 326 if len(data["metadata"]) > 3 else 266
+    sheet = Sheet(find_font(font_path), 960, start + 90 + 248 * len(entries), data["title"], "地图与阵容抽取")
     for n, (k, v) in enumerate(data["metadata"]):
         x, y = 48 + (n % 3) * 296, 216 + 60 * (n // 3)
-        sheet.label(x, y, k, 23, SEA)
-        sheet.label(x + 64, y, v, 27, width=224)
+        sheet.text(x, y, k, 23, ROSE)
+        sheet.text(x + 64, y, v, 27, width=224)
     for i, slot in enumerate(entries):
-        top = 326 + i * 248
-        sheet.pen.rounded_rectangle((36, top, 924, top + 226), 32, fill="white")
-        sheet.pen.ellipse((66, top + 25, 242, top + 201), fill="#D4EFEA")
+        top = start + i * 248
+        sheet.box(36, top, 888, 226)
+        sheet.pen.ellipse((61, top + 20, 247, top + 206), fill="#FFDFE9")
         if slot["avatar"]:
             photo = portrait(base64.b64decode(slot["avatar"].split(",")[1]))
             mask = Image.new("L", photo.size)
             ImageDraw.Draw(mask).ellipse((0, 0, 175, 175), fill=255)
-            image = Image.new("RGB", photo.size, "#D4EFEA")
+            image = Image.new("RGB", photo.size, "#FFDFE9")
             image.paste(photo, mask=photo)
             sheet.image.paste(image, (66, top + 25), mask)
         else:
-            sheet.label(126, top + 105, slot["name"][:1], 54, SEA)
-        sheet.label(282, top + 57, slot["number"] + "   /   " + (slot["role"] or "自由"), 26, SEA)
-        sheet.label(280, top + 117, slot["name"], 44, width=600)
-        sheet.label(282, top + 177, slot["title"], 27, "#58717B", 600)
+            sheet.text(126, top + 105, slot["name"][:1], 54, ROSE)
+        sheet.text(282, top + 57, slot["number"] + "   /   " + (slot["role"] or "自由"), 26, ROSE)
+        sheet.text(280, top + 117, slot["name"], 44, width=600)
+        sheet.text(282, top + 177, slot["title"], 27, GRAY, 600)
     return sheet.export(output_dir)
 
 
@@ -164,26 +183,33 @@ def render_query_card(title, subtitle, rows, output_dir, font_path=""):
     font = find_font(font_path)
     face = ImageFont.truetype(font, 26)
     blocks = []
-    y = 262
+    y = 202
     for key, value in rows:
         lines = []
         for part in str(value).splitlines():
             line = ""
-            for char in part:
-                if face.getlength(line + char) > 804:
+            # Wrap whole card names with their quantities; split only overlong tokens.
+            tokens = part.split("、") if title == "星趴实时手牌" else [part]
+            for token in tokens:
+                if line and face.getlength(line + "、" + token) > 804:
                     lines.append(line)
                     line = ""
-                line += char
+                if line:
+                    line += "、"
+                for char in token:
+                    if face.getlength(line + char) > 804:
+                        lines.append(line)
+                        line = ""
+                    line += char
             lines.append(line)
         blocks.append((y, key, lines))
         y += 112 + 40 * len(lines)
         if y > 12000:
             raise ValueError("内容过长，使用分段文字")
-    sheet = Sheet(font, y + 32, title)
-    sheet.label(46, 214, subtitle, 26, SEA)
+    sheet = Sheet(font, 960, y + 54, title, subtitle)
     for top, key, lines in blocks:
-        sheet.pen.rounded_rectangle((36, top, 924, top + 92 + len(lines)*40), 22, fill="white")
-        sheet.label(72, top + 40, key, 29, SEA, 810)
+        sheet.box(28, top, 904, 92 + len(lines)*40)
+        sheet.text(72, top + 40, key, 29, ROSE, 810, bold=True)
         for i, line in enumerate(lines):
-            sheet.label(72, top + 89 + 40*i, line, 26, width=810)
+            sheet.text(72, top + 89 + 40*i, line, 26, width=810)
     return sheet.export(output_dir)

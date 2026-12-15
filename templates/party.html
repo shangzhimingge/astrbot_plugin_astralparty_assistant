@@ -1,15 +1,17 @@
 <!doctype html>
 <meta charset="utf-8">
 <style>
-*{box-sizing:border-box}body{margin:0;width:960px;padding:40px;color:#143449;background:#f0f5f4;font:26px sans-serif}
-header{padding:34px;border-radius:24px;background:#143449;color:#fbc56b;letter-spacing:3px}
-h1{color:white;font-size:48px;margin:16px 0 0}section{display:flex;gap:24px;flex-wrap:wrap;margin:30px 0}
+*{box-sizing:border-box}body{margin:0;width:960px;padding:40px;color:#192944;background:#f6f5f9;font:26px sans-serif}
+header,.slot{background:white;border:2px solid #e6e8f0;border-radius:24px}
+header{padding:22px 30px;color:#586981}
+h1{color:#192944;font-size:43px;margin:0 0 12px;border-left:10px solid #ff759d;padding-left:20px}
+section{display:flex;gap:24px;flex-wrap:wrap;margin:30px 0}
 .slot{display:flex;align-items:center;gap:38px;padding:24px;background:white;border-radius:26px;margin-top:14px}
-.avatar,.placeholder{width:150px;height:150px;border-radius:50%;background:#d4efea;object-fit:cover}
+.avatar,.placeholder{width:150px;height:150px;border-radius:50%;background:#ffdfea;object-fit:cover}
 .placeholder{display:grid;place-items:center;font-size:56px}strong{display:block;font-size:42px;margin:8px 0;overflow-wrap:anywhere}
-b{color:#006d72}
+b{color:#c43362}
 </style>
-<header>ASTRAL PARTY / ASSISTANT<h1>{{ title|e }}</h1></header>
+<header><h1>{{ title|e }}</h1>地图与阵容抽取</header>
 <section>{% for key, value in metadata %}<span><b>{{ key|e }}</b> {{ value|e }}</span>{% endfor %}</section>
 {% for player in slots %}
 <div class="slot">
@@ -17,3 +19,4 @@ b{color:#006d72}
 <div><b>{{ player.number|e }}　{{ player.role|e }}</b><strong>{{ player.name|e }}</strong>{{ player.title|e }}</div>
 </div>
 {% endfor %}
+<footer style="text-align:center;color:#586981;margin-top:24px;font-size:21px">吉星派对助手　/　ASTRAL PARTY</footer>

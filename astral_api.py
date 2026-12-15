@@ -79,7 +79,7 @@ class AstralAPI:
                     if response.status == 429:
                         self.retry_at = loop.time() + 30
                     if not 200 <= response.status < 300:
-                        raise ApiError(ERRORS.get(response.status, "星趴数据服务暂不可用。"), response.status)
+                        raise ApiError(ERRORS.get(response.status, f"星趴数据服务返回 HTTP {response.status}，请稍后重试。"), response.status)
                     raw = bytearray()
                     async for chunk in response.content.iter_chunked(65536):
                         raw.extend(chunk)

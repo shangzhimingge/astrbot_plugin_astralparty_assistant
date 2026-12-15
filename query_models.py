@@ -223,7 +223,15 @@ def player_rows(raw_players, hero_name):
         if not isinstance(item, dict):
             continue
         hero = first(item, "heroId", "hero_id")
-        stats = first(item, "stats", "achieve", default=item)
+        nested = first(item, "hero", default={})
+        sources = [src for obj in (item, nested)
+                   for src in (first(obj, "stats"), first(obj, "achieve"), obj)
+                   if isinstance(src, dict)]
+
+        def metric(*keys):
+            return next((n for src in sources for key in keys
+                         if (n := number(src.get(key))) is not None), None)
+
         hero = hero or first(first(item, "hero"), "hero_id", "heroId")
         stars = number(first(item, "heroStar", "star", default=first(item.get("hero"), "star")))
         if stars is None and "playerLevel" in item:
@@ -231,8 +239,8 @@ def player_rows(raw_players, hero_name):
         players.append({
             "name": clean(first(item, "name", "nick"), f"{len(players) + 1} 号玩家"),
             "hero": hero_name(hero) if number(hero) else "",
-            "stats": {key: n for key in METRICS if (n := number(first(stats, key))) is not None},
-            "score": number(first(item, "rating", "evaluationScore", "score")),
+            "stats": {key: n for key in METRICS if (n := metric(key)) is not None},
+            "score": metric("rating", "evaluationScore", "score"),
             "gold": number(first(item, "gold", default=first(first(item, "hero"), "gold"))),
             "rank": number(first(item, "rank")),
             "slot": number(first(item, "slot")),

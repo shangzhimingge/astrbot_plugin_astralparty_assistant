@@ -137,7 +137,7 @@ def test_hands_only_show_public_running_coop_and_preserve_missing_cards(plugin):
         ]
     }
     plugin.query.api.room = AsyncMock(return_value={"room": room})
-    plugin.query.api.request = AsyncMock(return_value={"data": {"STRItem": {"10003": "示例牌"}}})
+    plugin.query.api.request = AsyncMock(return_value={"data": {"STRCard": {"10003": "示例牌"}}})
     answer = send(plugin.player_hands, QQEvent())
     assert "示例牌 ×2" in answer and "梅加斯" in answer
     assert "手牌未公开" in answer and "空手牌" in answer
@@ -188,7 +188,7 @@ def test_combined_text_assets_reused_by_records_and_hands(plugin):
     query = plugin.query
     query.api.request = AsyncMock(return_value={"data": {
         "STRMap": {"89001": {"zh_CN": "测试新图"}, "89002": {"name": "次选名"}},
-        "STRItem": {"102": {"text": "测试卡牌"}},
+        "STRCard": {"102": {"text": "测试卡牌"}},
     }})
     query.display = AsyncMock(return_value={"record": [
         {"mapId": 89001, "replayId": 123}, {"mapId": 89002, "mapName": "局内名", "replayId": 124}
@@ -197,11 +197,11 @@ def test_combined_text_assets_reused_by_records_and_hands(plugin):
     records = asyncio.run(query.sync_matches("1234567"))
     assert [item["map"] for item in records] == ["测试新图", "局内名"]
     assert asyncio.run(query.card_labels()) == {"102": "测试卡牌"}
-    query.api.request.assert_awaited_once_with("/text-asset/STRItem,STRMap", timeout=5)
+    query.api.request.assert_awaited_once_with("/text-asset/STRCard,STRMap", timeout=5)
     assert query.catalog.draw_maps("all") == before
 
 
-@pytest.mark.parametrize("data", [None, [], {"STRMap": {"82007": []}}, {"STRItem": None}])
+@pytest.mark.parametrize("data", [None, [], {"STRMap": {"82007": []}}, {"STRCard": None}])
 def test_bad_assets_keep_local_names(plugin, data):
     query = plugin.query
     query.api.request = AsyncMock(return_value={"data": data})
@@ -373,3 +373,70 @@ def test_pve_potential_drives_frame_and_text(plugin, role, flag, talents, expect
     report = asyncio.run(query.counts(QQEvent(), []))
     assert report.items[0][-1] is expected
     assert report.fallback[0][1] == ("10 场 · Lv.6★" if expected else "10 场 · Lv.6")
+
+
+@pytest.mark.parametrize("online", [True, False])
+def test_hand_snapshot_chinese_offline(plugin, online):
+    q = plugin.query
+    q.api.player = AsyncMock(return_value=player(roomId=123, roomServerId=2))
+    hands = [[21005, 10006, 21003, 21003], [10004, 20005, 20005, 20011, 21003],
+             [21012, 10002, 10002, 20002], [21002, 10014, 10006, 20010, 999999]]
+    q.api.room = AsyncMock(return_value={"mapType": 4, "players": [
+        {"hero": {"cards": hand}} for hand in hands]})
+    if online:
+        q.api.request = AsyncMock(return_value={"data": {
+            "STRCard": {"21005": "21005", "21003": "STRCard_21003"},
+            "STRItem": {"10006": "错误道具名"},
+        }})
+    else:
+        q.api.request = AsyncMock(side_effect=api_error(503))
+    result = send(plugin.player_hands, QQEvent(), "1234567")
+    for name in ("岿然不动", "防御(特大)", "加急加快 ×2", "防御(大)", "遥控骰子 ×2",
+                 "方向抉择", "对怪激光", "防御(中) ×2", "巧克力蛋糕", "你有我有",
+                 "闪避反击", "路障", "未知卡牌"):
+        assert name in result
+    assert "卡牌 #" not in result and "999999" not in result
+
+
+def api_error(code):
+    from test_cards import cards
+    from importlib import import_module
+    return import_module(cards.__package__ + ".astral_api").ApiError("请求错误", code)
+
+
+def test_score_retries_only_room_and_uses_nested_stats(plugin):
+    q = plugin.query
+    q.api.player = AsyncMock(return_value=player(roomId=123, roomServerId=2))
+    q.api.room = AsyncMock(side_effect=[api_error(502), {"mapType": 4, "players": [
+        {"nick": "A", "hero": {"achieve": {"totalDamage": 30}}},
+        {"nick": "B", "hero": {"stats": {"totalDamage": 70}}},
+    ]}])
+    result = send(plugin.player_scores, QQEvent(), "1234567")
+    assert "贡献评分 30.0" in result and "贡献评分 70.0" in result
+    q.api.player.assert_awaited_once()
+    assert q.api.room.await_count == 2
+
+
+@pytest.mark.parametrize("code,attempts", [(503, 2), (429, 1), (401, 1)])
+def test_score_failure_no_history_substitution(plugin, code, attempts):
+    q = plugin.query
+    q.api.player = AsyncMock(side_effect=api_error(code))
+    q.api.record = AsyncMock()
+    result = send(plugin.player_scores, QQEvent(), "1234567")
+    assert q.api.player.await_count == attempts
+    q.api.record.assert_not_awaited()
+    if attempts == 2:
+        assert "玩家房间" in result and "503" in result and "星趴评分 序号" in result
+    else:
+        assert "请求错误" in result
+
+
+def test_score_by_index_direct_record(plugin):
+    q = plugin.query
+    q.store.bind("qq:12345678", "1234567")
+    q.api.record = AsyncMock(return_value={"recordData": [{"playerId": "1234567", "rating": 0}]})
+    q.api.display = AsyncMock()
+    result = send(plugin.player_scores, QQEvent(), "0")
+    assert "游戏返回评分 0" in result
+    q.api.display.assert_not_awaited()
+    q.api.record.assert_awaited_once_with(q.bot_id, "1234567", 0)

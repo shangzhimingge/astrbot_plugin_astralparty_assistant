@@ -137,9 +137,9 @@
 - **历史记录**：历史只包含插件实际采集的对局。打开后台归档后会按批次巡查已绑定的 UID，无法补回 API 已不可见的较早记录。绑定、历史、排名和群开关保存在插件数据目录的 `player_data.sqlite3`。
 - **战绩详情**：战绩按时间倒序双列展示，保留原查询序号。缺少胜负或队员时会串行补查详情并按回放号缓存，首次查询可能稍慢。本人、等级、星级及胜负以接口返回为准。
 - **观战与评分**：手牌和实时评分使用服务提供的观战快照。如果服务拒绝房间或没有返回明细，插件会说明情况。
-- **名称与地图**：使用查询服务的 `GET /text-asset/STRItem,STRMap` 同步卡牌和地图名称。战绩优先使用对局返回的地图名，再查文本资产和本地表；卡名缺失时显示卡牌 ID。文本资产只用于显示，不决定抽取范围或活动开放时间。
+- **名称与地图**：使用查询服务的 `GET /text-asset/STRCard,STRMap` 同步卡牌和地图名称。战绩优先使用对局返回的地图名，再查文本资产和本地表；在线卡名缺失时查[内置中文牌名表](data/card_names.json)，仍未收录的显示“未知卡牌”。相同卡牌合并计数。文本资产只用于显示，不决定抽取范围或活动开放时间。
 - **回放**：当前 API 文档未开放回放文件下载，插件能显示回放号和接口返回的单局数据。
-- **评分**：评分优先展示接口返回的评分，有共同的伤害、治疗、击倒或转账数据时可按各项队内占比的均值计算贡献分。数据不足时会显示未提供。
+- **评分**：评分优先展示接口返回的评分，有共同的伤害、治疗、击倒或转账数据时可按各项队内占比的均值计算贡献分。数据不足时会显示未提供。评分查询遇到 500、502、503 或 504 时只重试失败的读取一次。实时评分不以历史结果代替；可用 `/星趴评分 0` 查询战绩图中编号为 0 的对局。
 - **平台限制**：QQ 官机按钮能力需要在实际机器人上验证。授权链接生成、请求数据、赛中手牌和小镇执行需要服务端仍开放对应接口，并且提供可用的查询账号和个人授权会话。退出仅解除插件本地关联，API 文档未提供远端撤销接口。若小镇请求超时，先核对游戏进度再提交。
 
 </details>
@@ -242,4 +242,4 @@ python -m pytest -q
 
 插件图标取自 [《吉星派对》TapTap 游戏页](https://www.taptap.cn/app/524022)，本助手为非官方插件。
 
-游戏素材及图鉴数据归各自权利人所有。角色头像来自 BWIKI，内置来源见 [图鉴数据](data/catalog.json) 的 `avatar_url` 字段。同步后使用的补充头像来自角色图鉴：[苍鲤](https://patchwiki.biligame.com/images/starengine/thumb/1/17/opdwv08mkxce0hsojy7a2e6jfy4prt0.png/100px-UT_Hero_RolePhoto_130.png)、[二阶堂希罗](https://patchwiki.biligame.com/images/starengine/thumb/4/40/3ko7s9ye7jdwo3b5akiiz5pvygu1v1l.png/100px-UT_Hero_RolePhoto_307.png)、[樱羽艾玛](https://patchwiki.biligame.com/images/starengine/thumb/f/fc/fmtxw14xwyrbqwxk5zw647i5e7481ch.png/100px-UT_Hero_RolePhoto_308.png)。
+游戏素材及图鉴数据归各自权利人所有。内置中文牌名根据游戏 Card 与 STRCard 数据对应整理。角色头像来自 BWIKI，内置来源见 [图鉴数据](data/catalog.json) 的 `avatar_url` 字段。同步后使用的补充头像来自角色图鉴：[苍鲤](https://patchwiki.biligame.com/images/starengine/thumb/1/17/opdwv08mkxce0hsojy7a2e6jfy4prt0.png/100px-UT_Hero_RolePhoto_130.png)、[二阶堂希罗](https://patchwiki.biligame.com/images/starengine/thumb/4/40/3ko7s9ye7jdwo3b5akiiz5pvygu1v1l.png/100px-UT_Hero_RolePhoto_307.png)、[樱羽艾玛](https://patchwiki.biligame.com/images/starengine/thumb/f/fc/fmtxw14xwyrbqwxk5zw647i5e7481ch.png/100px-UT_Hero_RolePhoto_308.png)。

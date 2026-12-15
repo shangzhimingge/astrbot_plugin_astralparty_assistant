@@ -1,5 +1,6 @@
 """AstrBot-facing workflows for Astral Party account and match data."""
 import asyncio
+import json
 import os
 import re
 import sqlite3
@@ -13,11 +14,13 @@ from .poster import render_query_card
 from .reports import Report, level_label, render_report, render_login
 from .library import now_cst
 from .query_models import (METRICS, account_profile, clean, detail_match, first, has_pve_potential, merge_match,
-                           number, offline_status, player_display, player_info,
+                           number, offline_status, player_display, player_info, player_rows,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
                            room_players, time_label)
 from .query_store import QueryStore
 
+# Card.defId -> STRCard name, not STRItem (inventory items).
+CARD_NAMES = json.loads((Path(__file__).parent / "data" / "card_names.json").read_text(encoding="utf-8"))
 PAGE_SIZE = 10
 SWITCHES = {
     "UID", "数据", "战绩", "历史战绩", "手牌", "评分", "登录", "小镇", "场次",
@@ -416,13 +419,18 @@ class QueryCommands:
         return Report("matches", "星趴历史战绩", subtitle,
                       [(i, r, uid) for i, r in enumerate(saved, start)], self.summaries(saved, start))
 
-    async def snapshot(self, uid):
-        p = player_info(await self.api.player(self.bot_id, uid), uid)
+    async def snapshot(self, uid, *, scoring=False):
+        async def read(stage, fn, *args):
+            if scoring:
+                return await self.score_read(stage, fn, *args)
+            return await fn(*args)
+
+        p = player_info(await read("玩家房间", self.api.player, self.bot_id, uid), uid)
         room_id = number(first(p, "roomId"))
         server_id = number(first(p, "roomServerId", "room_server_id"))
         if not room_id or not server_id:
             raise ApiError("该玩家当前不在可查询的对局房间里。")
-        data = await self.api.room(self.bot_id, room_id, server_id)
+        data = await read("实时观战", self.api.room, self.bot_id, room_id, server_id)
         room, players = room_players(data, self.hero_name)
         returned_room = number(first(room, "id", "roomId", "room_id"))
         if returned_room and returned_room != room_id:
@@ -441,22 +449,23 @@ class QueryCommands:
         return labels
 
     async def refresh_labels(self):
-        # API §14.17: labels only. Never infer map availability from STRMap.
+        # Text assets are labels only. Never infer map availability from STRMap.
         now = time.monotonic()
         if now < self.assets_until:
             return
         self.assets_until = now + 60
         try:
-            result = await self.api.request("/text-asset/STRItem,STRMap", timeout=5)
+            result = await self.api.request("/text-asset/STRCard,STRMap", timeout=5)
         except ApiError:
             return
         raw = result.get("data")
         if not isinstance(raw, dict):
             return
-        cards = self.asset_names(raw.get("STRItem", raw))
+        cards = self.asset_names(raw.get("STRCard", raw))
         maps = self.asset_names(raw.get("STRMap"))
-        if cards:
-            self.card_names = {str(key): value for key, value in cards.items()}
+        # Ignore numeric placeholders and untranslated resource keys.
+        cards = {str(k): v for k, v in cards.items() if re.search(r"[一-鿿]", v)}
+        self.card_names.update(cards)
         if maps:
             self.map_names = maps
         if cards and maps:
@@ -481,23 +490,42 @@ class QueryCommands:
             elif not hand:
                 desc = "空手牌"
             else:
-                desc = "、".join(f"{labels.get(str(card)) or ('卡牌 #' + str(card))} ×{count}"
-                                for card, count in Counter(hand).items())
+                names = []
+                for card, count in Counter(hand).items():
+                    name = labels.get(str(card)) or CARD_NAMES.get(str(card)) or "未知卡牌"
+                    names.append(f"{name} ×{count}")
+                desc = "、".join(names)
             rows.append((title, desc))
         self.store.touch(self.actor(event), channel_of(event))
         stamp = now_cst().strftime("%H:%M:%S")
         return "星趴实时手牌", f"合作观战快照 · {stamp} 查询", rows
 
+    @staticmethod
+    async def score_read(stage, fetch, *args):
+        # Retry only read-only score lookups, never login or game actions.
+        for attempt in range(2):
+            try:
+                return await fetch(*args)
+            except ApiError as exc:
+                if str(exc.code) not in {"500", "502", "503", "504"}:
+                    raise
+                if attempt:
+                    hint = ("可用 /星趴战绩 查看序号，再发 /星趴评分 序号 查询已结束的对局。"
+                            if stage != "单局战绩" else "请稍后重试，或用 /星趴战绩 核对序号。")
+                    raise ApiError(f"{stage}请求失败（{exc.code}），已重试一次。{hint}", exc.code) from None
+                await asyncio.sleep(0.6)
+
     async def scores(self, event, args):
         target, index = match_args(args)
         uid = self.target(event, target)
         if index is None:
-            room, _ = await self.snapshot(uid)
-            players = first(room, "players", "Players")
             subtitle = f"UID {uid} · 当前合作对局"
-            records = detail_match({"players": players}, self.hero_name)["players"]
+            room, _ = await self.snapshot(uid, scoring=True)
+            records = player_rows(first(room, "players", "Players"), self.hero_name)
         else:
-            records = (await self.record_detail(uid, index))["players"]
+            # Query the selected record directly, without an unrelated catalog or profile refresh.
+            data = await self.score_read("单局战绩", self.api.record, self.bot_id, uid, index)
+            records = detail_match(data, self.hero_name, uid, self.map_names)["players"]
             subtitle = f"UID {uid} · 战绩第 {index} 项"
         if not records:
             raise ApiError("接口未返回可用于评分的玩家数据。")

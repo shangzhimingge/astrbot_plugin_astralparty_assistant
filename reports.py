@@ -1,21 +1,13 @@
 """Locally rendered command guides and structured game reports."""
 from dataclasses import dataclass
-from functools import lru_cache
 from math import ceil, cos, pi, sin
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
-from .poster import ASSET_ROOT, Sheet, find_font, export_png
+from .poster import (ASSET_ROOT, GRAY, INK, LINE, PAPER, PINK, ROSE, WHITE,
+                     Sheet, find_font, export_png)
 from .query_models import time_label
-
-INK = "#192944"
-GRAY = "#586981"
-ROSE = "#C43362"
-PINK = "#FF759D"
-LINE = "#E6E8F0"
-PAPER = "#F6F5F9"
-WHITE = "#FFFFFF"
 
 
 @dataclass
@@ -83,34 +75,6 @@ DETAIL = [
 
 
 class Canvas(Sheet):
-    def __init__(self, font, width, height, title, subtitle):
-        self.font = font
-        self.image = Image.new("RGB", (width, height), PAPER)
-        self.pen = ImageDraw.Draw(self.image)
-        self.face = lru_cache(24)(lambda size: ImageFont.truetype(font, size))
-        self.box(28, 26, width - 56, 154)
-        self.pen.rounded_rectangle((56, 58, 66, 111), 5, fill=PINK)
-        self.text(88, 82, title, 43, INK, width - 154, bold=True)
-        self.text(58, 140, subtitle, 26, GRAY, width - 115)
-        self.text(width//2, height-34, "吉星派对助手    /    ASTRAL PARTY", 21, GRAY, anchor="mm")
-
-    def box(self, x, y, w, h, color=WHITE, edge=LINE):
-        self.pen.rounded_rectangle((x, y, x+w, y+h), 24, fill=color, outline=edge, width=2)
-
-    def text(self, x, y, value, size=26, color=INK, width=600, anchor="lm", bold=False):
-        face = self.face(size)
-        value = str(value).replace("\n", " ")[:150]
-        if face.getlength(value) > width:
-            lo, hi = 0, len(value)
-            while lo < hi:
-                n = (lo + hi + 1)//2
-                if face.getlength(value[:n]+"…") <= width:
-                    lo = n
-                else:
-                    hi = n-1
-            value = value[:lo]+"…"
-        self.pen.text((x,y), value, font=face, fill=color, anchor=anchor, stroke_width=int(bold))
-
     def stars(self, x, y, count):
         if count > 3:
             self.text(x,y,f"{count} 星",21,"#976100",64)
