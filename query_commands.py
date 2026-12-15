@@ -12,9 +12,9 @@ from .astral_api import ApiError, AstralAPI
 from .poster import render_query_card
 from .reports import Report, render_report, render_login
 from .library import now_cst
-from .query_models import (METRICS, account_profile, clean, detail_match, first,
+from .query_models import (METRICS, account_profile, clean, detail_match, first, merge_match,
                            number, offline_status, player_display, player_info,
-                           recent_matches, required_uid, role_cards, role_fight_counts,
+                           recent_matches, required_uid, role_cards, role_fight_counts, role_level,
                            room_players, time_label)
 from .query_store import QueryStore
 
@@ -281,12 +281,47 @@ class QueryCommands:
             return player_display(first(player, "showPlayer", default={}), uid)
         return player_display(await self.api.display(self.bot_id, uid), uid)
 
-    async def sync_matches(self, uid):
+    async def sync_matches(self, uid, *, enrich=False):
         display = await self.display(uid)
         await self.refresh_labels()
         recent = recent_matches(display, self.hero_name, uid, self.map_names)
+        cached = self.store.saved_matches(uid, recent)
+        for i, row in enumerate(recent):
+            previous = cached.get(row["replay"])
+            if previous:
+                restored = merge_match(previous, row)
+                restored["index"] = row["index"]
+                for field in ("owner", "owner_level", "status"):
+                    if field in row:
+                        restored[field] = row[field]
+                recent[i] = restored
+        if enrich:
+            try:
+                await asyncio.wait_for(self.fill_details(uid, recent), timeout=18)
+            except asyncio.TimeoutError:
+                pass  # Keep successful requests and return the remaining summaries.
         self.store.match_save(uid, recent)
         return recent
+
+    async def fill_details(self, uid, recent):
+        # Only interactive requests expand summaries. The API serializes per Bot.
+        by_replay = {row["replay"]: row for row in recent if row["replay"]}
+        pending = [row for row in recent if not row["players"] or row["rank"] == "结果未返回"]
+        for row in sorted(pending, key=lambda item: item["time"], reverse=True):
+            try:
+                raw = await self.api.record(self.bot_id, uid, row["index"])
+                detail = detail_match(raw, self.hero_name, uid, self.map_names)
+                target = row
+                if detail["replay"] and row["replay"]:
+                    target = by_replay.get(detail["replay"])
+                    if target is None:
+                        continue
+                elif detail["time"] and row["time"] and detail["time"] != row["time"]:
+                    continue
+                target.update(merge_match(target, detail))
+            except ApiError as exc:
+                if str(exc.code) in ("401", "403", "404", "429") or not self.api.api_key:
+                    break
 
     @staticmethod
     def summaries(matches, start=0, indexed=False):
@@ -308,15 +343,12 @@ class QueryCommands:
             data = await self.api.record(self.bot_id, uid, index)
             record = detail_match(data, self.hero_name, uid, self.map_names)
         except ApiError:
-            if summary is None:
+            if summary is None or (not summary["players"] and summary["rank"] == "结果未返回"):
                 raise
             return summary
         if summary:
-            if record["replay"] and summary["replay"] and record["replay"] != summary["replay"]:
-                raise ApiError("近期战绩已刷新，请重新打开战绩列表后再选单局。")
-            record["replay"] = record["replay"] or summary["replay"]
-            record["time"] = record["time"] or summary["time"]
-            record["map"] = summary["map"] if record["map"] == "地图未返回" else record["map"]
+            record = merge_match(summary, record)
+            self.store.match_save(uid, [record])
         return record
 
     async def matches(self, event, args):
@@ -327,18 +359,23 @@ class QueryCommands:
             record = await self.record_detail(uid, index)
             details = self.detail_rows(record)
             return "星趴单局战绩", f"UID {uid} · 第 {index} 项", details
-        recent = await self.sync_matches(uid)
+        recent = await self.sync_matches(uid, enrich=True)
+        profile = recent[0] if recent else {}
+        recent.sort(key=lambda row: row["time"], reverse=True)
         subtitle = f"UID {uid} · 最近 {len(recent)} 局"
         if not recent:
             return "星趴战绩", subtitle, [("暂无记录", "游戏未返回近期对局。")]
         own = next((p for r in recent for p in r["players"] if str(p.get("uid")) == uid), {})
-        name = recent[0].get("owner") or own.get("name")
-        level = recent[0].get("owner_level", own.get("level"))
+        name = profile.get("owner") or own.get("name")
+        level = profile.get("owner_level", own.get("level"))
         title = f"{name}  /  近期战绩" if name else "星趴战绩"
         if level is not None:
             subtitle += f" · Lv.{level}"
-        if recent[0].get("status"):
-            subtitle += " · " + recent[0]["status"]
+        if profile.get("status"):
+            subtitle += " · " + profile["status"]
+        incomplete = sum(not r["players"] or r["rank"] == "结果未返回" for r in recent)
+        if incomplete:
+            subtitle += f" · {incomplete} 局信息不全，可发 /趴战绩 序号 重试"
         return Report("matches", title, subtitle,
                       [(r["index"], r, uid) for r in recent], self.summaries(recent, indexed=True))
 
@@ -361,7 +398,7 @@ class QueryCommands:
         total, saved = self.store.history(uid, page)
         if page == 1:
             try:
-                await self.sync_matches(uid)
+                await self.sync_matches(uid, enrich=True)
                 total, saved = self.store.history(uid, page)
             except ApiError:
                 if not total:
@@ -576,14 +613,19 @@ class QueryCommands:
         if not counts:
             return "暂无角色场次记录。"
         cards = role_cards(player["roleCard"])
-        grid = [(role, self.hero_name(role), count, number(first(cards[role], "level", "lv", "heroLevel")),
-                 number(first(cards[role], "star", "heroStar")))
-                for role, count in sorted(counts.items(), key=lambda p: (-p[1], p[0]))]
-        rows = [(hero, f"{count} 场") for _, hero, count, _, _ in grid]
+        grid, rows = [], []
+        for role, count in sorted(counts.items(), key=lambda p: (-p[1], p[0])):
+            card = cards[role]
+            hero = self.hero_name(role)
+            lv = role_level(card)
+            if lv == 0 and count > 0:
+                lv = None  # Played cards can expose a placeholder zero.
+            grid.append((role, hero, count, lv, number(first(card, "star", "heroStar"))))
+            rows.append((hero, f"{count} 场" + (f" · Lv.{lv}" if lv is not None else " · 等级待确认")))
         level = number(first(player, "lv", "level"))
         label = name + (f"  Lv.{level}" if level is not None else "")
         subtitle = f"UID {uid} · 角色场次合计 {sum(counts.values())} · {len(grid)} 名角色"
-        return Report("counts", label + "  /  角色场次", subtitle, grid, rows)
+        return Report("counts", "角色场次  /  " + label, subtitle, grid, rows)
 
     async def town(self, event, args):
         require_private(event)

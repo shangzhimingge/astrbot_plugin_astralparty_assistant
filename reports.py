@@ -177,7 +177,7 @@ def draw_counts(font, report):
         cx = x+108
         page.avatar(key,cx,y+60,43,"#F8C54E" if stars else "#FFD1DD")
         page.text(cx,y+128,name,24,INK,196,"mm",True)
-        badge = " · ".join(filter(None,[f"Lv.{level}" if level is not None else "", f"{stars} 星" if stars else ""]))
+        badge = " · ".join(filter(None,[f"Lv.{level}" if level is not None else "等级待确认", f"{stars} 星" if stars else ""]))
         if badge:
             page.text(cx,y+160,badge,21,GRAY,190,"mm")
         page.text(cx,y+194,f"{count} 场",27,ROSE,190,"mm",True)

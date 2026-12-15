@@ -101,6 +101,16 @@ class QueryStore:
             row = db.execute("SELECT uid FROM linked WHERE actor=?", (actor,)).fetchone()
             return row[0] if row else None
 
+    def saved_matches(self, uid, records):
+        keys = [r["replay"] for r in records if r["replay"]]
+        if not keys:
+            return {}
+        placeholders = ",".join("?" for _ in keys)
+        with self.db() as db:
+            rows = db.execute(f"SELECT replay, record FROM match_record WHERE uid=? AND replay IN ({placeholders})",
+                              [uid, *keys])
+            return {key: json.loads(body) for key, body in rows}
+
     def match_save(self, uid, records):
         rows = [(uid, r["replay"], r["time"] or int(time.time()), json.dumps(r, ensure_ascii=False))
                 for r in records if r["replay"]]

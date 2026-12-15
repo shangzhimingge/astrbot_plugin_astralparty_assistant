@@ -254,3 +254,57 @@ def test_group_login_disabled_and_uid_mismatch(plugin):
     assert "未更改绑定" in send(plugin.user_login, owner, "确认")
     assert plugin.query.store.uid("qq:12345678") == "1234567"
     assert plugin.query.store.verified_uid("qq:12345678") is None
+
+
+def test_summary_only_matches_fetch_details_cache_and_keep_source_indices(plugin):
+    query = plugin.query
+    uid = "1234567"
+    query.store.bind("qq:12345678", uid)
+    query.display = AsyncMock(return_value={"record": [
+        {"time": 1700000000 + i, "heroId": 122, "mapType": 2, "replayId": 8100 + i}
+        for i in range(10)]})
+
+    async def record(bot, target, index):
+        assert target == uid
+        return {"recordData": {"replayId": str(8100 + index), "playerId": uid,
+                "data": [{"playerId": 77777, "name": "队友", "heroId": 101},
+                         {"playerId": uid, "name": "本人", "heroId": 122, "isWin": str(index % 2)}]}}
+
+    query.api.record = AsyncMock(side_effect=record)
+    first = asyncio.run(query.matches(QQEvent(), []))
+    assert [row[0] for row in first.items] == list(reversed(range(10)))
+    for idx, row, target in first.items:
+        assert target == uid and len(row["players"]) == 2
+        assert row["rank"] == ("胜利" if idx % 2 else "失败")
+        assert row["replay"] == str(8100 + idx)
+    asyncio.run(query.sync_matches(uid))
+    second = asyncio.run(query.matches(QQEvent(), []))
+    assert query.api.record.await_count == 10
+    assert second.items == first.items
+
+
+def test_mismatched_details_are_not_attached_and_no_background_fanout(plugin):
+    query = plugin.query
+    query.display = AsyncMock(return_value={"record": [{"replayId": "1000", "mapType": 2}]})
+    query.api.record = AsyncMock(return_value={"record": {"replayId": 2000, "win": True}})
+    asyncio.run(query.sync_matches("1234567"))
+    query.api.record.assert_not_awaited()
+    row = asyncio.run(query.sync_matches("1234567", enrich=True))[0]
+    assert row["rank"] == "结果未返回" and not row["players"]
+
+
+def test_level_zero_does_not_override_role_specific_level(plugin):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    query.api.login = AsyncMock(return_value={"account": {"playerId": 1234567}, "player": {"roleCard": {
+        "302": {"level": 0, "lv": 6, "fightCount": 149},
+        "303": {"level": 0, "heroLevel": 5, "fightCount": 3},
+        "101": {"level": 0, "fightCount": 0},
+        "102": {"level": 5, "fightCount": 1},
+        "103": {"fightCount": 2},
+        "307": {"level": 0, "fightCount": 9},
+    }}})
+    report = asyncio.run(query.counts(QQEvent(), []))
+    levels = {key: lv for key, _, _, lv, _ in report.items}
+    assert levels == {"302": 6, "303": 5, "101": 0, "102": 5, "103": None, "307": None}
+    assert any("等级待确认" in value for _, value in report.fallback)

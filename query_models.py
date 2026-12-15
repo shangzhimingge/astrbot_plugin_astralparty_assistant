@@ -96,6 +96,56 @@ def time_label(value):
         return "时间未返回"
 
 
+def match_players(item):
+    for key in ("players", "playerList", "playerData", "playerInfos", "playerRecords", "playerDatas", "data"):
+        rows = item.get(key)
+        if isinstance(rows, dict):
+            nested = first(rows, "players", "playerList", "playerData", "playerInfos")
+            if nested:
+                rows = nested
+            elif "playerId" in rows or "player_id" in rows:
+                rows = [rows]
+        if isinstance(rows, dict):
+            rows = list(rows.values())
+        if isinstance(rows, list):
+            valid = [entry for entry in rows if isinstance(entry, dict) and any(
+                k in entry for k in ("playerId", "player_id", "heroId", "hero", "name", "nick", "stats"))]
+            if valid:
+                return valid
+    return []
+
+
+def outcome(source):
+    for key in ("isWin", "win", "is_win", "isVictory", "victory"):
+        value = str(first(source, key)).strip().lower()
+        if value in ("true", "1", "win", "victory"):
+            return "胜利"
+        if value in ("false", "0", "lose", "loss", "defeat"):
+            return "失败"
+    result = str(first(source, "result", "fightResult", "gameResult")).lower()
+    if result in ("win", "victory", "胜利"):
+        return "胜利"
+    if result in ("lose", "loss", "defeat", "失败", "战败"):
+        return "失败"
+    return None
+
+
+def merge_match(summary, detail):
+    """Join only the same game, retaining richer fields and the current API index."""
+    if summary["replay"] and detail["replay"] and summary["replay"] != detail["replay"]:
+        raise ApiError("近期战绩已刷新，请重新打开战绩列表后再选单局。")
+    merged = dict(summary)
+    for field in ("time", "replay"):
+        merged[field] = detail[field] or summary[field]
+    for field, unknown in (("rank", "结果未返回"), ("hero", "角色未返回"), ("map", "地图未返回")):
+        if detail[field] != unknown and not (field == "map" and detail[field] in MODES.values()
+                                             and summary[field] != unknown):
+            merged[field] = detail[field]
+    if detail["players"] and len(detail["players"]) >= len(summary["players"]):
+        merged["players"] = detail["players"]
+    return merged
+
+
 def record_summary(item, hero_name, map_names=None):
     map_id = number(first(item, "mapId", "map_id"))
     mode = MODES.get(str(first(item, "mapType", "map_type")))
@@ -105,15 +155,14 @@ def record_summary(item, hero_name, map_names=None):
     played = number(first(item, "time", "finishTime")) or 0
     if played >= 10**12:
         played //= 1000
-    details = first(item, "data", "players", default=[])
+    details = match_players(item)
     target = item.get("_target")
-    candidates = details.values() if isinstance(details, dict) else details if isinstance(details, list) else ()
-    own = next((p for p in candidates if target and number(first(p, "playerId", "player_id")) == target), {})
+    own = next((p for p in details if target and number(first(p, "playerId", "player_id")) == target), {})
     if own:
         hero = hero or first(own, "heroId", "hero_id") or first(own.get("hero"), "heroId", "hero_id")
         rank = rank or number(first(own, "rank"))
         mode = mode or MODES.get(str(first(own, "mapType")))
-    win = first(item, "isWin", "win", default=first(own, "isWin", "win"))
+    result = outcome(own) or outcome(item)
     map_label = (map_names or {}).get(map_id) or MAP_NAMES.get(map_id, mode or "地图未返回")
     return {
         "replay": str(replay) if replay else "",
@@ -122,8 +171,7 @@ def record_summary(item, hero_name, map_names=None):
         "map": clean(first(item, "mapName", "map_name"), map_label),
         "hero": hero_name(hero) if number(hero) else "角色未返回",
         "rank": "第 " + str(rank) + " 名" if rank and mode == "标准对战" else (
-            "胜利" if win is True else
-            "失败" if win is False else "结果未返回"
+            result or "结果未返回"
         ),
         "players": player_rows(details, hero_name),
     }
@@ -179,17 +227,30 @@ def player_rows(raw_players, hero_name):
 
 
 def detail_match(data, hero_name, uid=None, map_names=None):
-    record = first(data, "record", "recordData", "fightRecord", "detail", default=data)
-    if not isinstance(record, dict):
+    if isinstance(data, list):
+        data = {"players": data}
+    if not isinstance(data, dict):
         raise ApiError("未获取到该局战绩。")
-    if uid is not None:
-        player_id = number(first(record, "playerId"))
-        if player_id and int(uid) != player_id:
-            raise ApiError("接口返回的战绩与查询 UID 不符。")
-        if player_id:
-            record = {**record, "players": [record]}
+    record = dict(data)
+    for key in ("record", "recordData", "fightRecord", "detail", "data"):
+        inner = record.get(key)
+        if isinstance(inner, list) and inner and not record.get("players"):
+            record["players"] = inner
+        elif isinstance(inner, dict) and any(k in inner for k in
+                ("playerId", "replayId", "players", "data", "playerList", "playerData", "playerInfos",
+                 "playerRecords", "playerDatas", "isWin", "win")):
+            record.update(inner)
+    player_id = number(first(record, "playerId", "player_id"))
+    if uid is not None and player_id and int(uid) != player_id:
+        raise ApiError("接口返回的战绩与查询 UID 不符。")
+    if player_id and not match_players(record):
+        record["players"] = [dict(record)]
+    record["_target"] = int(uid) if uid is not None else None
     normalized = record_summary(record, hero_name, map_names)
-    if not normalized["replay"] and not normalized["players"]:
+    known = [p["uid"] for p in normalized["players"] if p["uid"]]
+    if uid and known and len(known) == len(normalized["players"]) and int(uid) not in known:
+        raise ApiError("对局队员与查询 UID 不符。")
+    if not normalized["replay"] and not normalized["players"] and normalized["rank"] == "结果未返回":
         raise ApiError("接口未返回可识别的单局详情。")
     return normalized
 
@@ -245,3 +306,15 @@ def role_cards(card_data):
 
 def role_fight_counts(card_data):
     return {key: number(card["fightCount"]) for key, card in role_cards(card_data).items()}
+
+
+def role_level(card):
+    """A zero placeholder must not mask a populated PvE or secondary level."""
+    seen_zero = False
+    for key in ("pveLevel", "pveLv", "coopLevel", "challengeLevel", "pve_level", "pve_lv",
+                "level", "lv", "heroLevel", "roleLevel", "heroLv", "roleLv", "hero_level", "role_level"):
+        value = number(card.get(key))
+        if value:
+            return value
+        seen_zero |= value == 0
+    return 0 if seen_zero else None
