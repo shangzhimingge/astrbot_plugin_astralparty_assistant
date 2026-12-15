@@ -112,3 +112,17 @@ def test_guild_and_friends_are_scoped(plugin):
     api.friends = AsyncMock(return_value={"friends": []})
     assert "暂无好友" in send(plugin.friends, owner, "2")
     api.friends.assert_awaited_once_with("qq:12345678", 2)
+
+
+@pytest.mark.parametrize("ratings", [(4.14, 14.62), (None, None)])
+def test_scores_use_avatar_report_and_cleanup(plugin, ratings):
+    event = QQEvent()
+    sizes = capture(event)
+    plugin.query.api.record = AsyncMock(return_value={"recordData": [
+        {"playerId": str(10001+i), "heroId": 108+i, "name": "很长的昵称" * 8,
+         "rating": rating, "gold": 49, "lv": 3, "playerLevel": 29}
+        for i, rating in enumerate(ratings)
+    ]})
+    assert send(plugin.player_scores, event, "10001", "9") == ""
+    assert sizes == [("PNG", (1080, 808))]
+    assert not Path(event.sent[0][1]).exists()

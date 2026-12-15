@@ -1,4 +1,5 @@
 """Decode documented envelopes and known game message fields."""
+import math
 import re
 from datetime import datetime
 
@@ -14,9 +15,24 @@ MAP_NAMES = {
 }
 MODES = {"1": "标准对战", "2": "合作挑战", "3": "限时玩法", "4": "合作挑战"}
 METRICS = {
-    "totalDamage": "伤害", "treatmentScore": "治疗", "killCount": "击倒",
-    "totalInjured": "承伤", "totalGold": "星币", "pveTransferGold": "转账",
+    "killCount": "击杀", "totalDie": "死亡", "totalDamage": "输出",
+    "totalInjured": "承伤", "treatmentScore": "治疗", "totalGold": "金币",
+    "pveTransferGold": "转账",
 }
+
+
+COND_KEYS = {"totalGold": "gold", "pveTransferGold": "transferGold"}
+SNAKE_KEYS = {key: re.sub(r"[A-Z]", lambda m: "_" + m[0].lower(), key)
+              for key in (*METRICS, *COND_KEYS.values())}
+
+
+def _rating(value):
+    # Ratings may be decimal strings. Keep counters, IDs and levels integer-only.
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}(?:[.][0-9]{1,12})?", value):
+        value = float(value)
+    if type(value) in (int, float) and 0 <= value < 1e10 and math.isfinite(value):
+        return value
+    return None
 
 
 def first(obj, *keys, default=None):
@@ -188,7 +204,7 @@ def record_summary(item, hero_name, map_names=None):
             result or "结果未返回"
         ),
         "outcome_source": source,
-        "players": player_rows(details, hero_name),
+        "players": player_rows(details, hero_name, item.get("achieve")),
     }
 
 
@@ -216,7 +232,7 @@ def recent_matches(display, hero_name, uid, map_names=None):
     return normalized
 
 
-def player_rows(raw_players, hero_name):
+def player_rows(raw_players, hero_name, achievements=None):
     if not isinstance(raw_players, (list, dict)):
         return []
     players = []
@@ -225,28 +241,47 @@ def player_rows(raw_players, hero_name):
             continue
         hero = first(item, "heroId", "hero_id")
         nested = first(item, "hero", default={})
+        uid = number(first(item, "playerId", "player_id", default=first(nested, "playerId", "player_id")))
         sources = [src for obj in (item, nested)
                    for src in (first(obj, "stats"), first(obj, "achieve"), obj)
                    if isinstance(src, dict)]
+        # Some settlement envelopes separate the player list from UID-keyed metrics.
+        if uid and isinstance(achievements, dict):
+            extra = achievements.get(str(uid))
+            if isinstance(extra, dict) and number(first(extra, "playerId", "player_id", default=uid)) == uid:
+                sources.append(extra)
 
-        def metric(*keys):
+        def metric(*keys, parse=number):
             return next((n for src in sources for key in keys
-                         if (n := number(src.get(key))) is not None), None)
+                         if (n := parse(src.get(key))) is not None), None)
 
-        hero = hero or first(first(item, "hero"), "hero_id", "heroId")
+        # ConditionalInfo has its own gold and transfer counters. A player's
+        # top-level gold is the current balance, not a cumulative statistic.
+        cond = first(nested, "cond", default=first(item, "cond"))
+        stats = {}
+        for key in METRICS:
+            value = metric(key, SNAKE_KEYS[key])
+            if value is None and isinstance(cond, dict):
+                alias = COND_KEYS.get(key, key)
+                value = number(first(cond, alias, SNAKE_KEYS[alias], key, SNAKE_KEYS[key]))
+            if value is not None:
+                stats[key] = value
+
+        hero = hero or first(nested, "hero_id", "heroId")
         stars = number(first(item, "heroStar", "star", default=first(item.get("hero"), "star")))
         if stars is None and "playerLevel" in item:
             stars = number(item.get("lv"))
         players.append({
             "name": clean(first(item, "name", "nick"), f"{len(players) + 1} 号玩家"),
             "hero": hero_name(hero) if number(hero) else "",
-            "stats": {key: n for key in METRICS if (n := metric(key)) is not None},
-            "score": metric("rating", "evaluationScore", "score"),
+            "hero_id": number(hero),
+            "stats": stats,
+            "score": metric("rating", "evaluationScore", "evaluation_score", "score", parse=_rating),
             "gold": number(first(item, "gold", default=first(first(item, "hero"), "gold"))),
             "rank": number(first(item, "rank")),
             "slot": number(first(item, "slot")),
             "level": number(first(item, "playerLevel", "lv")),
-            "uid": number(first(item, "playerId", "player_id")),
+            "uid": uid,
             "stars": stars,
         })
     return players

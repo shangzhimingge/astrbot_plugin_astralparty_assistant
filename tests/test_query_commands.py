@@ -467,3 +467,48 @@ def test_legacy_coop_defeat_in_archive(plugin):
     q.store.match_save("1234567", [row])
     assert q.store.history("1234567", 1)[1][0]["rank"] == "失败"
     assert q.store.saved_matches("1234567", [row])["123"]["rank"] == "失败"
+
+
+def test_score_seven_metrics_decimal_rating_and_mvp(plugin):
+    q = plugin.query
+    q.api.record = AsyncMock(return_value={"recordData": {"data": [
+        {"playerId": "10001", "heroId": 108, "rating": "6.07", "gold": 18, "lv": 2,
+         "playerLevel": 29, "achieve": {"killCount": 0, "totalDie": 0, "totalDamage": 38,
+         "totalInjured": 4, "treatmentScore": 26, "totalGold": 83, "pveTransferGold": 30}},
+        {"playerId": "10002", "heroId": 109, "evaluationScore": 14.62},
+    ]}, "achieve": {"10002": {"total_die": 1, "total_damage": 419}}})
+    result = send(plugin.player_scores, QQEvent(), "10001", "9")
+    assert "战绩编号 9" in result and "游戏返回评分 6.07" in result
+    assert "星币 18" in result and "金币 83" in result
+    assert "击杀 0 | 死亡 0 | 输出 38 | 承伤 4 | 治疗 26 | 金币 83 | 转账 30" in result
+    assert "击杀 — | 死亡 1 | 输出 419" in result
+    assert result.count("MVP") == 1 and "14.62 · MVP" in result
+
+
+@pytest.mark.parametrize("rating", [None, False, "NaN", float("inf"), 4.14, 4.141])
+def test_scores_do_not_mix_scales_or_pick_tied_mvp(plugin, rating):
+    q = plugin.query
+    q.api.record = AsyncMock(return_value={"recordData": [
+        {"playerId": "10001", "rating": 4.14, "totalDamage": 12},
+        {"playerId": "10002", "rating": rating, "totalDamage": 32, "gold": 20},
+    ], "achieve": {"10002": {"playerId": "10001", "killCount": 77}}})
+    result = send(plugin.player_scores, QQEvent(), "10001", "9")
+    assert "4.14" in result and "贡献评分" not in result and "MVP" not in result
+    assert "击杀 77" not in result and "金币 20" not in result
+    if rating not in (4.14, 4.141):
+        assert "游戏返回评分 —" in result
+
+
+def test_live_hero_cond_fields_and_no_invented_gold(plugin):
+    q = plugin.query
+    q.api.player = AsyncMock(return_value=player(roomId=123, roomServerId=2))
+    q.api.room = AsyncMock(return_value={"mapType": 4, "players": [
+        {"nick": "A", "hero": {"hero_id": 108, "gold": 18, "cond": {
+            "kill_count": 0, "total_die": 0, "total_damage": 38, "total_injured": 4,
+            "treatment_score": 26, "gold": 83, "transfer_gold": 30}}},
+        {"nick": "B", "hero": {"hero_id": 109, "gold": 49, "cond": {"totalDamage": 62}}},
+    ]})
+    result = send(plugin.player_scores, QQEvent(), "1234567")
+    assert "贡献评分 62.00 / 100 · MVP" in result
+    assert "击杀 0 | 死亡 0 | 输出 38 | 承伤 4 | 治疗 26 | 金币 83 | 转账 30" in result
+    assert "金币 —" in result and "金币 49" not in result

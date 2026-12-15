@@ -525,41 +525,65 @@ class QueryCommands:
         if index is None:
             subtitle = f"UID {uid} · 当前合作对局"
             room, _ = await self.snapshot(uid, scoring=True)
-            records = player_rows(first(room, "players", "Players"), self.hero_name)
+            records = player_rows(first(room, "players", "Players"), self.hero_name, room.get("achieve"))
         else:
             # Query the selected record directly, without an unrelated catalog or profile refresh.
             data = await self.score_read("单局战绩", self.api.record, self.bot_id, uid, index)
             records = detail_match(data, self.hero_name, uid, self.map_names)["players"]
-            subtitle = f"UID {uid} · 战绩第 {index} 项"
+            subtitle = f"UID {uid} · 战绩编号 {index}"
         if not records:
             raise ApiError("接口未返回可用于评分的玩家数据。")
+        return self.score_report(records, subtitle, uid)
+
+    @staticmethod
+    def score_report(records, subtitle, uid):
+        # Do not rank API ratings against a different, locally computed scale.
+        supplied = any(p["score"] is not None for p in records)
         totals = {}
-        if len(records) >= 2:
+        if not supplied and len(records) >= 2:
             for key in ("totalDamage", "treatmentScore", "killCount", "pveTransferGold"):
                 if all(key in p["stats"] for p in records):
                     total = sum(p["stats"][key] for p in records)
                     if total:
                         totals[key] = total
 
-        if not totals and all(p["score"] is None for p in records):
-            hint = "未返回个人评分，缺少可比较的伤害、治疗、击倒或转账数据。"
-            rows = [("本局暂无评分", hint)]
-            rows.extend(self.player_detail(p) for p in records)
-            return "星趴对局明细", subtitle, rows
+        title = "星趴评分"
+        if totals:
+            label = "贡献评分"
+            subtitle += " · 百分制 · 队内占比：" + "、".join(METRICS[k] for k in totals)
+        elif supplied:
+            label = "游戏返回评分"
+        else:
+            title, label = "星趴对局明细", "评分"
+            subtitle += " · 本局暂无评分"
 
-        rows = []
-        for p in records:
-            name, details = self.player_detail(p)
-            if p["score"] is not None:
-                value = f"游戏返回评分 {p['score']}"
-            elif totals:
-                share = sum(p["stats"][k] / total for k, total in totals.items()) / len(totals)
-                value = f"贡献评分 {100 * share:.1f} / 100"
-                value += "\n依据：" + "、".join(METRICS[k] for k in totals) + "的队内占比"
-            else:
-                value = "未返回个人评分 · " + details
-            rows.append((name, value))
-        return "星趴评分", subtitle, rows
+        scores = [p["score"] for p in records]
+        if totals:
+            scores = [100 * sum(p["stats"][k] / total for k, total in totals.items()) / len(totals)
+                      for p in records]
+        scores = [round(score, 2) if score is not None else None for score in scores]
+        best = None
+        if len(scores) > 1 and None not in scores:
+            top = max(scores)
+            if top > 0 and scores.count(top) == 1:
+                best = top
+
+        items, rows = [], []
+        for p, score in zip(records, scores):
+            mvp = best is not None and score == best
+            shown = "—" if score is None else f"{score:.2f}"
+            values = [str(p["stats"].get(key, "—")) for key in METRICS]
+            info = " / ".join(f"{key} {value}" for key, value in
+                              (("星级", p["stars"]), ("星币", p["gold"]), ("等级", p["level"]))
+                              if value is not None)
+            items.append(dict(player=p, score=shown, label=label, mvp=mvp, values=values,
+                              info=info, own=p["uid"] == int(uid)))
+            name = " · ".join(filter(None, (p["name"], p["hero"])))
+            summary = f"{label} {shown}" + (" / 100" if totals else "") + (" · MVP" if mvp else "")
+            stats = " | ".join(f"{key} {value}" for key, value in zip(METRICS.values(), values))
+            rows.append((name, "\n".join(filter(None, (summary, stats, info)))))
+        rows.append(("说明", "— 表示未返回；星币为余额，金币为统计值。"))
+        return Report("scores", title, subtitle, items, rows)
 
     async def login(self, event, args, *, bot=False):
         if bot:
