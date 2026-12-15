@@ -144,4 +144,6 @@ python -m pytest -q
 
 感谢 [Aurora4123](https://github.com/Aurora4123) 的[《吉星派对》随机挑战插件](https://github.com/Aurora4123/astrbot_plugin_astralparty)为早期版本提供实现基础。现版本由 [shangzhimingge](https://github.com/shangzhimingge) 独立开发与维护，沿用了部分图鉴快照、头像和兼容性测试。
 
+插件图标取自 [《吉星派对》TapTap 游戏页](https://www.taptap.cn/app/524022)，本助手为非官方插件。
+
 游戏素材及图鉴数据归各自权利人所有。角色头像来自 BWIKI，内置来源见 [图鉴数据](data/catalog.json) 的 `avatar_url` 字段。同步后使用的补充头像来自角色图鉴：[苍鲤](https://patchwiki.biligame.com/images/starengine/thumb/1/17/opdwv08mkxce0hsojy7a2e6jfy4prt0.png/100px-UT_Hero_RolePhoto_130.png)、[二阶堂希罗](https://patchwiki.biligame.com/images/starengine/thumb/4/40/3ko7s9ye7jdwo3b5akiiz5pvygu1v1l.png/100px-UT_Hero_RolePhoto_307.png)、[樱羽艾玛](https://patchwiki.biligame.com/images/starengine/thumb/f/fc/fmtxw14xwyrbqwxk5zw647i5e7481ch.png/100px-UT_Hero_RolePhoto_308.png)。
