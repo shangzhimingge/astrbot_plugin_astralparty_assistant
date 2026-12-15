@@ -169,15 +169,21 @@ def draw_guide(font, report):
     return page
 
 
+def level_label(level, breakthrough):
+    if level is None:
+        return "等级待确认"
+    return f"Lv.{level}" + ("★" if breakthrough else "")
+
+
 def draw_counts(font, report):
     page = Canvas(font, 1180, 266+ceil(len(report.items)/5)*236, report.title, report.subtitle)
-    for i, (key, name, count, level, stars) in enumerate(report.items):
+    for i, (key, name, count, level, stars, breakthrough) in enumerate(report.items):
         x, y = 28+(i%5)*227, 202+(i//5)*236
         page.box(x,y,216,224)
         cx = x+108
-        page.avatar(key,cx,y+60,43,"#F8C54E" if stars else "#FFD1DD")
+        page.avatar(key,cx,y+60,43,"#F8C54E" if breakthrough else "#FFD1DD")
         page.text(cx,y+128,name,24,INK,196,"mm",True)
-        badge = " · ".join(filter(None,[f"Lv.{level}" if level is not None else "等级待确认", f"{stars} 星" if stars else ""]))
+        badge = " · ".join(filter(None,[level_label(level, breakthrough), f"{stars} 星" if stars else ""]))
         if badge:
             page.text(cx,y+160,badge,21,GRAY,190,"mm")
         page.text(cx,y+194,f"{count} 场",27,ROSE,190,"mm",True)

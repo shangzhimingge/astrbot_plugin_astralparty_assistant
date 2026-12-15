@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .astral_api import ApiError, AstralAPI
 from .poster import render_query_card
-from .reports import Report, render_report, render_login
+from .reports import Report, level_label, render_report, render_login
 from .library import now_cst
 from .query_models import (METRICS, account_profile, clean, detail_match, first, merge_match,
                            number, offline_status, player_display, player_info,
@@ -291,6 +291,8 @@ class QueryCommands:
             if previous:
                 restored = merge_match(previous, row)
                 restored["index"] = row["index"]
+                if previous["rank"] == "结果未返回" and not previous.get("detail_checked"):
+                    restored["refresh_legacy"] = True
                 for field in ("owner", "owner_level", "status"):
                     if field in row:
                         restored[field] = row[field]
@@ -306,7 +308,8 @@ class QueryCommands:
     async def fill_details(self, uid, recent):
         # Only interactive requests expand summaries. The API serializes per Bot.
         by_replay = {row["replay"]: row for row in recent if row["replay"]}
-        pending = [row for row in recent if not row["players"] or row["rank"] == "结果未返回"]
+        pending = [row for row in recent if not row["players"] or row["rank"] == "结果未返回"
+                   or row.get("refresh_legacy") or (row["rank"].startswith("结算码 ") and not row.get("detail_checked"))]
         for row in sorted(pending, key=lambda item: item["time"], reverse=True):
             try:
                 raw = await self.api.record(self.bot_id, uid, row["index"])
@@ -319,6 +322,8 @@ class QueryCommands:
                 elif detail["time"] and row["time"] and detail["time"] != row["time"]:
                     continue
                 target.update(merge_match(target, detail))
+                target.pop("refresh_legacy", None)
+                target["detail_checked"] = True
             except ApiError as exc:
                 if str(exc.code) in ("401", "403", "404", "429") or not self.api.api_key:
                     break
@@ -618,10 +623,11 @@ class QueryCommands:
             card = cards[role]
             hero = self.hero_name(role)
             lv = role_level(card)
-            if lv == 0 and count > 0:
+            if lv == 0 and count > 0 and number(first(card.get("pveStrengthen"), "level")) is None:
                 lv = None  # Played cards can expose a placeholder zero.
-            grid.append((role, hero, count, lv, number(first(card, "star", "heroStar"))))
-            rows.append((hero, f"{count} 场" + (f" · Lv.{lv}" if lv is not None else " · 等级待确认")))
+            breakthrough = card.get("isBreakThrough") is True
+            grid.append((role, hero, count, lv, number(first(card, "star", "heroStar")), breakthrough))
+            rows.append((hero, f"{count} 场 · {level_label(lv, breakthrough)}"))
         level = number(first(player, "lv", "level"))
         label = name + (f"  Lv.{level}" if level is not None else "")
         subtitle = f"UID {uid} · 角色场次合计 {sum(counts.values())} · {len(grid)} 名角色"

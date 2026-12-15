@@ -305,6 +305,48 @@ def test_level_zero_does_not_override_role_specific_level(plugin):
         "307": {"level": 0, "fightCount": 9},
     }}})
     report = asyncio.run(query.counts(QQEvent(), []))
-    levels = {key: lv for key, _, _, lv, _ in report.items}
+    levels = {key: lv for key, _, _, lv, _, _ in report.items}
     assert levels == {"302": 6, "303": 5, "101": 0, "102": 5, "103": None, "307": None}
     assert any("等级待确认" in value for _, value in report.fallback)
+
+
+def test_diagnostic_pve_levels_take_priority(plugin):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    query.api.login = AsyncMock(return_value={"account": {"playerId": 1234567}, "player": {"roleCard": [
+        {"defId": 302, "isBreakThrough": True, "lv": 0, "fightCount": 149, "pveStrengthen": {"level": 6, "talent": [1]}},
+        {"defId": 101, "isBreakThrough": False, "lv": 6, "fightCount": 0, "pveStrengthen": {"level": 6}},
+        {"defId": 102, "lv": 6, "fightCount": 5, "pveStrengthen": {"level": 0}},
+        {"defId": 103, "lv": 6, "fightCount": 9, "pveStrengthen": {"level": "4"}},
+    ]}})
+    report = asyncio.run(query.counts(QQEvent(), []))
+    assert {r[0]: r[3] for r in report.items} == {"302": 6, "101": 6, "102": 0, "103": 4}
+    assert report.fallback[0][1] == "149 场 · Lv.6★"
+    assert report.fallback[-1][1] == "0 场 · Lv.6"
+    assert sum(row[-1] for row in report.items) == 1
+
+
+@pytest.mark.parametrize("mode,rank,gave_up,explicit,expected", [
+    (4, 1, False, None, "胜利"),
+    (4, 1, True, None, "已放弃"),
+    (4, 1, False, False, "失败"),
+    (4, 2, False, None, "结算码 2"),
+    (1, 1, False, None, "第 1 名"),
+])
+def test_diagnostic_record_data_array(plugin, mode, rank, gave_up, explicit, expected):
+    q = plugin.query
+    q.store.bind("qq:12345678", "1234567")
+    summary = {"time": "1797175000", "rank": rank, "heroId": 122, "index": 7,
+               "mapType": mode, "replayId": "80111222", "version": "test"}
+    q.display = AsyncMock(return_value={"record": [summary]})
+    own = {"playerId": "1234567", "lv": 3, "gold": 10, "heroId": 122, "slot": 2,
+           "rank": rank, "mapType": mode, "isGiveUp": gave_up, "playerLevel": 16}
+    if explicit is not None:
+        own["isWin"] = explicit
+    q.api.record = AsyncMock(return_value={"recordData": [dict(own, playerId="88888", isGiveUp=True), own]})
+    for _ in range(2):
+        report = asyncio.run(q.matches(QQEvent(), []))
+        idx, row, uid = report.items[0]
+        assert idx == 7 and uid == "1234567" and row["rank"] == expected
+        assert row["players"][1]["stars"] == 3 and row["players"][1]["level"] == 16
+    q.api.record.assert_awaited_once_with(q.bot_id, "1234567", 7)

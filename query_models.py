@@ -137,10 +137,14 @@ def merge_match(summary, detail):
     merged = dict(summary)
     for field in ("time", "replay"):
         merged[field] = detail[field] or summary[field]
-    for field, unknown in (("rank", "结果未返回"), ("hero", "角色未返回"), ("map", "地图未返回")):
+    for field, unknown in (("hero", "角色未返回"), ("map", "地图未返回")):
         if detail[field] != unknown and not (field == "map" and detail[field] in MODES.values()
                                              and summary[field] != unknown):
             merged[field] = detail[field]
+    if detail["rank"] != "结果未返回" and not (
+            summary.get("outcome_source") == "explicit" and detail.get("outcome_source") != "explicit"):
+        merged["rank"] = detail["rank"]
+        merged["outcome_source"] = detail.get("outcome_source")
     if detail["players"] and len(detail["players"]) >= len(summary["players"]):
         merged["players"] = detail["players"]
     return merged
@@ -163,6 +167,15 @@ def record_summary(item, hero_name, map_names=None):
         rank = rank or number(first(own, "rank"))
         mode = mode or MODES.get(str(first(own, "mapType")))
     result = outcome(own) or outcome(item)
+    source = "explicit" if result else None
+    if not result and mode == "合作挑战":
+        if first(own, "isGiveUp", default=item.get("isGiveUp")) is True:
+            result, source = "已放弃", "explicit"
+        elif rank == 1:
+            result, source = "胜利", "coop_rank"
+        elif rank is not None:
+            # Only rank 1 has been matched to a known win. Preserve other codes.
+            result, source = f"结算码 {rank}", "coop_rank"
     map_label = (map_names or {}).get(map_id) or MAP_NAMES.get(map_id, mode or "地图未返回")
     return {
         "replay": str(replay) if replay else "",
@@ -173,6 +186,7 @@ def record_summary(item, hero_name, map_names=None):
         "rank": "第 " + str(rank) + " 名" if rank and mode == "标准对战" else (
             result or "结果未返回"
         ),
+        "outcome_source": source,
         "players": player_rows(details, hero_name),
     }
 
@@ -211,6 +225,9 @@ def player_rows(raw_players, hero_name):
         hero = first(item, "heroId", "hero_id")
         stats = first(item, "stats", "achieve", default=item)
         hero = hero or first(first(item, "hero"), "hero_id", "heroId")
+        stars = number(first(item, "heroStar", "star", default=first(item.get("hero"), "star")))
+        if stars is None and "playerLevel" in item:
+            stars = number(item.get("lv"))
         players.append({
             "name": clean(first(item, "name", "nick"), f"{len(players) + 1} 号玩家"),
             "hero": hero_name(hero) if number(hero) else "",
@@ -221,7 +238,7 @@ def player_rows(raw_players, hero_name):
             "slot": number(first(item, "slot")),
             "level": number(first(item, "playerLevel", "lv")),
             "uid": number(first(item, "playerId", "player_id")),
-            "stars": number(first(item, "heroStar", "star", default=first(item.get("hero"), "star"))),
+            "stars": stars,
         })
     return players
 
@@ -310,6 +327,9 @@ def role_fight_counts(card_data):
 
 def role_level(card):
     """A zero placeholder must not mask a populated PvE or secondary level."""
+    pve = number(first(card.get("pveStrengthen"), "level"))
+    if pve is not None:
+        return pve
     seen_zero = False
     for key in ("pveLevel", "pveLv", "coopLevel", "challengeLevel", "pve_level", "pve_lv",
                 "level", "lv", "heroLevel", "roleLevel", "heroLv", "roleLv", "hero_level", "role_level"):
