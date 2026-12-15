@@ -13,11 +13,13 @@ from .astral_api import ApiError, AstralAPI
 from .poster import render_query_card
 from .reports import Report, level_label, render_report, render_login
 from .library import now_cst
-from .query_models import (METRICS, account_profile, clean, detail_match, first, has_pve_potential, merge_match,
-                           number, offline_status, player_display, player_info, player_rows,
+from .query_models import (METRICS, account_profile, clean, contribution_scores, detail_match, first,
+                           has_pve_potential, merge_match, number, offline_status, player_display,
+                           player_info, player_rows,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
                            room_players, score_diagnostic, time_label)
 from .query_store import QueryStore
+from .replay import ReplayClient, ReplayError
 
 # Card.defId -> STRCard name, not STRItem (inventory items).
 CARD_NAMES = json.loads((Path(__file__).parent / "data" / "card_names.json").read_text(encoding="utf-8"))
@@ -40,7 +42,7 @@ UID 绑定｜/UID <游戏UID>　/UID 解绑
 单项抽取：/星趴角色　/星趴地图 [模式]　/星趴队伍 2辅2c
 资料：/uid?<游戏UID> 仅查　/星趴数据 [UID/@]
 对局：/星趴历史战绩 [UID/@] [页 N]
-评分：/星趴评分 查最近结束的一局；/星趴评分 1 查战绩图中编号 1（0–9）
+评分：/星趴评分 查最近结束的一局，自动从回放补齐七项统计，贡献评分按队内占比计算；/星趴评分 1 查战绩图中编号 1（0–9）
 私聊诊断：/星趴评分 诊断 [0–9/实时]
 群聊或私聊：/星趴登录 [确认/退出]　/星趴其他端登录　/星趴场次
 私聊：/星趴小镇 [次数]（需确认）
@@ -132,6 +134,7 @@ class QueryCommands:
         self.catalog = catalog
         self.store = QueryStore(data_dir / "player_data.sqlite3")
         self.api = AstralAPI(config)
+        self.replays = ReplayClient()
         self.pending = {}
         self.queue = {}
         self.group_scans = {}
@@ -533,6 +536,38 @@ class QueryCommands:
             raise ApiError("战绩时间缺失或并列，请发 /星趴战绩 查看编号，再用 /星趴评分 编号 查询。")
         return newest
 
+    async def fill_score_stats(self, uid, index, detail, latest):
+        players = detail["players"]
+        if all(p["stats"].keys() >= METRICS.keys() for p in players):
+            return ""
+        if not all(p["uid"] for p in players):
+            return "缺少队员 UID，未匹配回放"
+        replay_id = detail["replay"]
+        if not replay_id:
+            # recordData often contains just a list. Only the recent summary
+            # carries the replay ID; look up the API index, not the list offset.
+            summary = latest
+            if summary is None:
+                if len(players) == 1 and not players[0]["hero_id"]:
+                    return "单人记录缺少角色与回放号"
+                try:
+                    display = await self.score_read("近期战绩", self.display, uid)
+                    recent = recent_matches(display, self.hero_name, uid, self.map_names)
+                except ApiError:
+                    return "获取回放号失败，请稍后重试"
+                summary = next((row for row in recent if row["index"] == index), None)
+            if not summary or not summary["replay"]:
+                return "战绩未提供回放号"
+            if detail["time"] and summary["time"] and detail["time"] != summary["time"]:
+                return "战绩时间已变化，请刷新战绩"
+            replay_id = summary["replay"]
+        try:
+            settlement = await self.replays.get(replay_id)
+            settlement.fill(players, uid)
+        except ReplayError as exc:
+            return str(exc)
+        return "回放结算"
+
     async def scores(self, event, args):
         diagnostic = args[:1] == ["诊断"]
         if diagnostic:
@@ -558,40 +593,30 @@ class QueryCommands:
         records = detail["players"]
         if not records:
             raise ApiError("接口未返回可用于评分的玩家数据。")
+        note = await self.fill_score_stats(uid, index, detail, latest)
         if diagnostic:
-            return score_diagnostic(data, records)
+            return score_diagnostic(data, records) + (f"\n{note}" if note else "")
         prefix = "最近一局 · " if latest else ""
         subtitle = f"UID {uid} · {prefix}战绩编号 {index}"
-        return self.score_report(records, subtitle, uid)
+        return self.score_report(records, subtitle, uid, note)
 
     @staticmethod
-    def score_report(records, subtitle, uid):
-        # Do not rank API ratings against a different, locally computed scale.
-        supplied = any(p["score"] is not None for p in records)
-        totals = {}
-        if not supplied and len(records) >= 2:
-            for key in ("totalDamage", "treatmentScore", "killCount", "pveTransferGold"):
-                if all(key in p["stats"] for p in records):
-                    total = sum(p["stats"][key] for p in records)
-                    if total:
-                        totals[key] = total
-
+    def score_report(records, subtitle, uid, note=""):
+        scores, criteria = contribution_scores(records)
+        if not scores:
+            scores = [p["score"] for p in records]
         title = "星趴评分"
-        if totals:
+        if criteria:
             label = "贡献评分"
-            subtitle += " · 百分制 · 队内占比：" + "、".join(METRICS[k] for k in totals)
-        elif supplied:
+            subtitle += " · 队内占比：" + "、".join(criteria)
+        elif any(score is not None for score in scores):
             label = "游戏返回评分"
         else:
             title, label = "星趴对局明细", "评分"
             subtitle += " · 本局暂无评分"
-            if not any(p["stats"] for p in records):
+            if not note and not any(p["stats"] for p in records):
                 subtitle += "（仅识别到基础资料）"
 
-        scores = [p["score"] for p in records]
-        if totals:
-            scores = [100 * sum(p["stats"][k] / total for k, total in totals.items()) / len(totals)
-                      for p in records]
         scores = [round(score, 2) if score is not None else None for score in scores]
         best = None
         if len(scores) > 1 and None not in scores:
@@ -610,11 +635,14 @@ class QueryCommands:
             items.append(dict(player=p, score=shown, label=label, mvp=mvp, values=values,
                               info=info, own=p["uid"] == int(uid)))
             name = " · ".join(filter(None, (p["name"], p["hero"])))
-            summary = f"{label} {shown}" + (" / 100" if totals else "") + (" · MVP" if mvp else "")
+            summary = f"{label} {shown}" + (" / 100" if criteria else "") + (" · MVP" if mvp else "")
             stats = " | ".join(f"{key} {value}" for key, value in zip(METRICS.values(), values))
             rows.append((name, "\n".join(filter(None, (summary, stats, info)))))
-        rows.append(("说明", "— 表示未获取；星币为余额，金币为统计值。"))
-        return Report("scores", title, subtitle, items, rows)
+        explanation = "— 表示未获取  ·  星币为余额，金币为统计值"
+        if note:
+            explanation = note + "  ·  " + explanation
+        rows.append(("说明", explanation))
+        return Report("scores", title, subtitle, items, rows, footnote=explanation)
 
     async def login(self, event, args, *, bot=False):
         if bot:

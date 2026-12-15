@@ -29,6 +29,24 @@ SNAKE_KEYS = {key: re.sub(r"[A-Z]", lambda m: "_" + m[0].lower(), key)
 RATING_KEYS = ("rating", "evaluationScore", "evaluation_score", "score")
 
 
+def contribution_scores(players):
+    """Return percentages and the comparable counters used, or no estimate."""
+    if len(players) < 2 or any(p["score"] is not None for p in players):
+        return [], []
+    # Damage taken, deaths and coins are context, not inherently positive.
+    totals = {}
+    for key in ("totalDamage", "treatmentScore", "killCount", "pveTransferGold"):
+        if all(key in p["stats"] for p in players):
+            total = sum(p["stats"][key] for p in players)
+            if total:
+                totals[key] = total
+    if not totals:
+        return [], []
+    scores = [100 * sum(p["stats"][key] / total for key, total in totals.items()) / len(totals)
+              for p in players]
+    return scores, [METRICS[key] for key in totals]
+
+
 def score_diagnostic(raw, players):
     """Describe coverage without logging values, arbitrary keys or player identifiers."""
     allowed = {*METRICS, *SNAKE_KEYS.values(), *RATING_KEYS, "transferGold",
