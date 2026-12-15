@@ -6,7 +6,7 @@ import secrets
 import time
 from functools import lru_cache
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .draft import POSITIONS, primary
 from .poster import ASSET_ROOT
@@ -26,8 +26,8 @@ def thumbnail(key):
         return ""
     try:
         with Image.open(ASSET_ROOT / f"{key}.png") as photo:
-            photo.thumbnail((72, 72))
-            return png_uri(photo.convert("RGBA").quantize(96))
+            square = ImageOps.fit(photo.convert("RGBA"), (96, 96), centering=(.5, .15))
+            return png_uri(square.quantize(128))
     except OSError:
         return ""
 

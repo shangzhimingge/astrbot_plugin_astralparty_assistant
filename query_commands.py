@@ -3,7 +3,6 @@ import asyncio
 import os
 import re
 import sqlite3
-import tempfile
 import time
 from collections import Counter
 from contextlib import suppress
@@ -11,17 +10,18 @@ from pathlib import Path
 
 from .astral_api import ApiError, AstralAPI
 from .poster import render_query_card
+from .reports import Report, render_report, render_login
 from .library import now_cst
 from .query_models import (METRICS, account_profile, clean, detail_match, first,
                            number, offline_status, player_display, player_info,
-                           recent_matches, required_uid, role_fight_counts,
+                           recent_matches, required_uid, role_cards, role_fight_counts,
                            room_players, time_label)
 from .query_store import QueryStore
 
 PAGE_SIZE = 10
 SWITCHES = {
     "UID", "数据", "战绩", "历史战绩", "手牌", "评分", "登录", "小镇", "场次",
-    "排行", "总排行", "等车", "视奸", "群视奸", "随机", "队伍", "角色", "地图",
+    "查公会", "我的公会", "好友", "排行", "总排行", "等车", "视奸", "群视奸", "随机", "队伍", "角色", "地图",
 }
 LOGIN_TIMEOUT = 900
 QUEUE_TIMEOUT = 1800
@@ -37,9 +37,11 @@ UID 绑定｜/UID <游戏UID>　/UID 解绑
 单项抽取：/星趴角色　/星趴地图 [模式]　/星趴队伍 2辅2c
 资料：/uid?<游戏UID> 仅查　/星趴数据 [UID/@]
 对局：/星趴历史战绩 [UID/@] [页 N]　/星趴评分 [UID/@] [0–9]
-私聊：/星趴登录 [确认/退出]　/星趴其他端登录
-/星趴场次　/星趴小镇 [次数]（私聊确认）
+群聊或私聊：/星趴登录 [确认/退出]　/星趴其他端登录　/星趴场次
+私聊：/星趴小镇 [次数]（需确认）
 关注：/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
+社交：/星趴查公会 名称或ID　/星趴我的公会　/星趴好友
+全角色前三：/星趴排行 全角色　/星趴总排行 全角色
 管理：/趴管理 [启用/关闭 指令或全部]
 管理员私聊 /星趴Bot登录 [确认]
 /星趴图鉴状态　/星趴更新"""
@@ -103,7 +105,7 @@ def require_group(event):
 
 def require_private(event):
     if not event.is_private_chat():
-        raise ValueError("请在私聊里使用此命令，登录链接仅发给请求人。")
+        raise ValueError("请在私聊里使用此命令。")
 
 
 def match_args(args):
@@ -164,6 +166,17 @@ class QueryCommands:
     def enabled(self, event, command):
         return not self.store.is_disabled(channel_of(event), command)
 
+    def login_hint(self, event, actor):
+        pending = self.pending.get(("login", actor, actor))
+        if pending:
+            return "请扫码授权，再回到发起登录的原会话发送 /星趴登录 确认。"
+        if self.store.verified_uid(actor):
+            return ""
+        group_login = (not event.is_private_chat() and self.config.get("group_login", True)
+                       and self.enabled(event, "登录"))
+        where = "在本群或私聊" if group_login else "私聊"
+        return f"该功能需要登录。请先{where}发送 /星趴登录，扫码后在原会话发送 /星趴登录 确认，再重试。"
+
     async def run(self, event, command, args):
         try:
             actor = self.actor(event)
@@ -173,9 +186,17 @@ class QueryCommands:
             if not self.enabled(event, command) and command != "管理":
                 yield event.plain_result("该功能已在本群关闭。")
                 return
+            if command in {"场次", "小镇", "好友", "我的公会"} or (command == "视奸" and args[:1] == ["好友"]):
+                if hint := self.login_hint(event, actor):
+                    yield event.plain_result(hint)
+                    return
             result = await getattr(self, COMMANDS[command])(event, args)
             if isinstance(result, str):
                 yield event.plain_result(result)
+                return
+            if isinstance(result, Report):
+                async for message in self.card(event, result.title, result.subtitle, result.fallback, result):
+                    yield message
                 return
             title, subtitle, rows = result
             for page, items in enumerate(chunks(rows), start=1):
@@ -192,11 +213,12 @@ class QueryCommands:
             if (value[-1] if isinstance(value, tuple) else value) < now:
                 self.pending.pop(key)
 
-    async def card(self, event, title, subtitle, rows):
+    async def card(self, event, title, subtitle, rows, report=None):
         if self.config.get("image_output", True):
             path = None
             try:
-                path = await asyncio.to_thread(render_query_card, title, subtitle, rows,
+                renderer, args = (render_report, (report,)) if report else (render_query_card, (title, subtitle, rows))
+                path = await asyncio.to_thread(renderer, *args,
                                                self.data_dir / "renders", self.config.get("font_path", ""))
                 await event.send(event.image_result(path))
                 return
@@ -204,7 +226,8 @@ class QueryCommands:
                 pass
             finally:
                 if path:
-                    Path(path).unlink(missing_ok=True)
+                    with suppress(OSError):
+                        Path(path).unlink(missing_ok=True)
         text = "\n".join([title, subtitle] + [f"{label}\n{value}" for label, value in rows])
         for i in range(0, len(text), 1200):
             yield event.plain_result(text[i:i + 1200])
@@ -212,6 +235,7 @@ class QueryCommands:
     async def uid(self, event, args):
         actor, channel = self.actor(event), channel_of(event)
         if args == ["解绑"]:
+            self.pending.pop(("login", actor, actor), None)
             self.store.unlink(actor)
             return "已解除机器人中的 UID 绑定、个人登录关联和排行记录。"
         if not args:
@@ -304,8 +328,19 @@ class QueryCommands:
             details = self.detail_rows(record)
             return "星趴单局战绩", f"UID {uid} · 第 {index} 项", details
         recent = await self.sync_matches(uid)
-        return ("星趴战绩", f"UID {uid} · 最近 {len(recent)} 局",
-                self.summaries(recent, indexed=True) or [("暂无记录", "游戏未返回近期对局。")])
+        subtitle = f"UID {uid} · 最近 {len(recent)} 局"
+        if not recent:
+            return "星趴战绩", subtitle, [("暂无记录", "游戏未返回近期对局。")]
+        own = next((p for r in recent for p in r["players"] if str(p.get("uid")) == uid), {})
+        name = recent[0].get("owner") or own.get("name")
+        level = recent[0].get("owner_level", own.get("level"))
+        title = f"{name}  /  近期战绩" if name else "星趴战绩"
+        if level is not None:
+            subtitle += f" · Lv.{level}"
+        if recent[0].get("status"):
+            subtitle += " · " + recent[0]["status"]
+        return Report("matches", title, subtitle,
+                      [(r["index"], r, uid) for r in recent], self.summaries(recent, indexed=True))
 
     @staticmethod
     def detail_rows(record):
@@ -333,8 +368,11 @@ class QueryCommands:
                     raise
         self.store.touch(self.actor(event), channel_of(event))
         subtitle = f"UID {uid} · 本地已归档 {total} 局 · 第 {page} 页"
-        return "星趴历史战绩", subtitle, self.summaries(saved, (page - 1) * PAGE_SIZE + 1) or [
-            ("这一页暂无记录", "历史只包含本机器人已采集的对局。")]
+        if not saved:
+            return "星趴历史战绩", subtitle, [("这一页暂无记录", "历史只包含本机器人已采集的对局。")]
+        start = (page - 1) * PAGE_SIZE + 1
+        return Report("matches", "星趴历史战绩", subtitle,
+                      [(i, r, uid) for i, r in enumerate(saved, start)], self.summaries(saved, start))
 
     async def snapshot(self, uid):
         p = player_info(await self.api.player(self.bot_id, uid), uid)
@@ -439,7 +477,11 @@ class QueryCommands:
         return "星趴评分", subtitle, rows
 
     async def login(self, event, args, *, bot=False):
-        require_private(event)
+        if bot:
+            require_private(event)
+        group = channel_of(event)
+        if not event.is_private_chat() and (not group or not self.config.get("group_login", True)):
+            return "群聊登录已关闭，请私聊发送 /星趴登录。"
         actor = self.actor(event)
         channel = ""
         if not bot and len(args) == 1 and args[0].lower() in ("steam", "taptap", "bilibili", "wegame", "安卓"):
@@ -455,11 +497,20 @@ class QueryCommands:
             self.store.forget_login(actor)
             return "已解除本机器人中的登录关联。游戏服务的授权请到其登录页管理。"
         if args == ["确认"]:
-            if self.pending.get(key, 0) < time.monotonic():
-                return "请先获取登录二维码，完成授权后再发送确认。"
+            request = self.pending.get(key)
+            if not request or request[0] != group or request[-1] <= time.monotonic():
+                return "请先获取登录二维码，完成授权后由本人在原会话发送确认。"
             uid, name, profile = account_profile(await self.api.login(user_id))
+            if self.pending.get(key) != request or request[-1] <= time.monotonic():
+                return "本次请求已变更，请重新发起登录。"
             self.pending.pop(key, None)
+            bound = self.store.uid(actor)
+            if group and bound and bound != uid:
+                self.store.forget_login(actor)
+                return "扫码账号与已绑定的 UID 不一致，未更改绑定。请私聊 /星趴登录 核对账号。"
             self.store.verify(user_id, uid)
+            if group:
+                self.store.touch(actor, group)
             if not bot:
                 try:
                     self.save_counts(user_id, uid, name, profile)
@@ -469,30 +520,36 @@ class QueryCommands:
         if args:
             raise ValueError("用法：先获取登录二维码，再发送同一命令加 确认。")
         url = await self.api.login_url(user_id)
-        self.pending[key] = time.monotonic() + LOGIN_TIMEOUT
+        self.pending.pop(("town", actor), None)
+        self.pending[key] = (group, time.monotonic() + LOGIN_TIMEOUT)
         command = "/星趴Bot登录" if bot else "/星趴登录"
-        hint = f"打开登录页选择渠道并授权，完成后发送 {command} 确认。此操作可能使当前游戏客户端下线。"
+        hint = (f"请扫码或复制下方链接到浏览器授权。完成后发送 {command} 确认。"
+                "\n请在 15 分钟内确认，勿转发链接或二维码。登录可能使当前游戏客户端下线。")
         if channel:
             hint += f"\n请选择 {channel}，渠道可用性以登录页为准。"
-        await self.send_qr(event, url)
+        owner = clean(event.get_sender_name(), "发起人", max_len=32) if group else ""
+        if group:
+            hint = f"@{owner} 仅限发起人本人授权，其他群友请勿代扫。\n" + hint
+        sent = await self.send_qr(event, url, owner, command)
+        if not sent:
+            hint = hint.replace("请扫码或复制", "请复制")
         return f"{hint}\n{url}"
 
     async def bot_login(self, event, args):
         return await self.login(event, args, bot=True)
 
-    async def send_qr(self, event, url):
-        import qrcode
-
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(suffix=".png", dir=self.data_dir)
-        os.close(fd)
+    async def send_qr(self, event, url, owner, command):
+        path = None
         try:
-            qrcode.make(url).save(name)
-            await event.send(event.image_result(name))
+            path = await asyncio.to_thread(render_login, url, owner, command, self.data_dir / "renders",
+                                           self.config.get("font_path", ""))
+            await event.send(event.image_result(path))
+            return True
         except Exception:
-            pass
+            return False
         finally:
-            Path(name).unlink(missing_ok=True)
+            if path:
+                Path(path).unlink(missing_ok=True)
 
     def save_counts(self, actor, uid, name, player):
         card_data = first(player, "roleCard")
@@ -503,7 +560,6 @@ class QueryCommands:
         return None
 
     async def counts(self, event, args):
-        require_private(event)
         if args:
             raise ValueError("用法：/星趴场次")
         actor = self.actor(event)
@@ -517,9 +573,17 @@ class QueryCommands:
         counts = self.save_counts(actor, uid, name, player)
         if counts is None:
             raise ApiError("接口未返回角色场次资料。")
-        rows = [(self.hero_name(role), f"{count} 场")
+        if not counts:
+            return "暂无角色场次记录。"
+        cards = role_cards(player["roleCard"])
+        grid = [(role, self.hero_name(role), count, number(first(cards[role], "level", "lv", "heroLevel")),
+                 number(first(cards[role], "star", "heroStar")))
                 for role, count in sorted(counts.items(), key=lambda p: (-p[1], p[0]))]
-        return "星趴角色场次", f"{name} · UID {uid} · 角色场次合计 {sum(counts.values())}", rows
+        rows = [(hero, f"{count} 场") for _, hero, count, _, _ in grid]
+        level = number(first(player, "lv", "level"))
+        label = name + (f"  Lv.{level}" if level is not None else "")
+        subtitle = f"UID {uid} · 角色场次合计 {sum(counts.values())} · {len(grid)} 名角色"
+        return Report("counts", label + "  /  角色场次", subtitle, grid, rows)
 
     async def town(self, event, args):
         require_private(event)
@@ -527,8 +591,6 @@ class QueryCommands:
         uid = self.store.verified_uid(actor)
         if not uid:
             raise ValueError("请先私聊 /星趴登录 并确认授权。")
-        if self.pending.get(("login", actor, actor), 0) >= time.monotonic():
-            raise ValueError("账号正在等待登录确认，请完成登录后再使用小镇。")
         key = ("town", actor)
         if args == ["确认"]:
             pending = self.pending.pop(key, None)
@@ -558,6 +620,19 @@ class QueryCommands:
         channel = "" if global_board else require_group(event)
         if len(args) > 1:
             raise ValueError("排行可附加一个角色名称。")
+        if args == ["全角色"]:
+            self.store.touch(self.actor(event), channel)
+            podiums = self.store.podiums(channel)
+            if not podiums:
+                return "暂无场次，登录用户查询场次后会收录到排行。"
+            ids = [h["id"] for h in self.catalog.characters()]
+            ids.extend(sorted(podiums.keys() - set(ids)))
+            ids.sort(key=lambda key: -podiums[key][0][2] if key in podiums else 0)
+            items = [(key, self.hero_name(key), podiums.get(key, [])) for key in ids]
+            fallback = [(hero, "  /  ".join(f"{name} {games} 场" for _, name, games in top))
+                        for _, hero, top in items if top]
+            scope = "本机器人" if global_board else "本群"
+            return Report("ranks", scope + "全角色排行", f"共 {len(items)} 个角色 · 各展示前 3 名", items, fallback)
         role = None
         if args:
             role = next((c["id"] for c in self.catalog.data["characters"]
@@ -608,6 +683,56 @@ class QueryCommands:
         return title, f"可查询 {len(uid_list)} 人 · 第 {page} 页（每页 10 人）", rows or [
             ("暂无成员", "没有符合条件的 UID，或已翻到最后一页。")]
 
+    async def friends(self, event, args):
+        if args and not number(args[0]):
+            raise ValueError("用法：/星趴好友 [页码]")
+        return await self.watch(event, ["好友", *(["页", args[0]] if args else [])])
+
+    @staticmethod
+    def guild_rows(data):
+        items = first(data, "guilds", "guildInfos", "guildList", "guildInfo", "guild", default=data)
+        if isinstance(items, dict):
+            items = [items] if "name" in items or "guildName" in items else list(items.values())
+        rows = []
+        for entry in items[:30] if isinstance(items, list) else []:
+            entry = first(entry, "guildInfo", "info", default=entry)
+            name = clean(first(entry, "name", "guildName"), "")
+            if not name:
+                continue
+            facts = []
+            for label, value in [("ID", first(entry, "guildId", "id")),
+                                 ("等级", first(entry, "lv", "level")),
+                                 ("成员", first(entry, "memberCount", "memberNum"))]:
+                if number(value) is not None:
+                    facts.append(f"{label} {value}")
+            rows.append((name, " · ".join(facts) or "未返回更多资料"))
+        return rows or [("暂无公会资料", "没有匹配结果或服务未返回可识别的公会信息。")]
+
+    async def guild(self, event, args):
+        if not args:
+            raise ValueError("用法：/星趴查公会 名称 [页码] 或 /星趴查公会 公会ID")
+        keyword = args[0].strip()
+        if number(keyword):
+            if len(args) != 1:
+                raise ValueError("按公会 ID 查询时无需页码。")
+            data = await self.api.query(self.bot_id, "GetGuildsInfoC2S", guildIds=[keyword])
+            subtitle = "公会 ID " + keyword
+        else:
+            page = number(args[1]) if len(args) == 2 else 1
+            if not keyword or len(keyword) > 64 or not page or page > 10000:
+                raise ValueError("请检查公会名称和页码。")
+            data = await self.api.query(self.bot_id, "SearchGuildC2S", name=keyword, page=page)
+            subtitle = f"{keyword} · 第 {page} 页"
+        return "公会查询", subtitle, self.guild_rows(data)
+
+    async def my_guild(self, event, args):
+        require_private(event)
+        actor = self.actor(event)
+        if not self.store.verified_uid(actor):
+            raise ValueError("请先私聊 /星趴登录 并完成确认。")
+        data = await self.api.session_request(actor, "/game-api/exec/GetGuildInfoC2S")
+        return "我的公会", "个人授权账号", self.guild_rows(data)
+
     async def watch(self, event, args):
         actor = self.actor(event)
         rest, page = take_page(args)
@@ -615,6 +740,8 @@ class QueryCommands:
             require_private(event)
             if not self.store.verified_uid(actor):
                 raise ValueError("请先私聊 /星趴登录 并完成确认。")
+            if not self.enabled(event, "好友"):
+                raise ValueError("该功能已在本群关闭。")
             data = await self.api.friends(actor, page)
             friends = first(data, "friends")
             if not isinstance(friends, list):
@@ -713,6 +840,7 @@ COMMANDS = {
     "UID": "uid", "数据": "overview", "战绩": "matches", "历史战绩": "history",
     "手牌": "hands", "评分": "scores", "登录": "login", "Bot登录": "bot_login",
     "小镇": "town", "场次": "counts", "排行": "leaderboard", "总排行": "total_board",
+    "查公会": "guild", "我的公会": "my_guild", "好友": "friends",
     "等车": "waiting", "视奸": "watch", "群视奸": "group_watch", "管理": "manage",
 }
 

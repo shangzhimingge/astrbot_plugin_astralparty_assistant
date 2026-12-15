@@ -1,5 +1,6 @@
 """Client for the documented Astral Party HTTP API."""
 import asyncio
+from urllib.parse import urlencode
 import json
 import re
 from urllib.parse import urlsplit
@@ -21,7 +22,9 @@ ERRORS = {
 
 
 class ApiError(ValueError):
-    pass
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 def normalize_api_key(value):
@@ -76,7 +79,7 @@ class AstralAPI:
                     if response.status == 429:
                         self.retry_at = loop.time() + 30
                     if not 200 <= response.status < 300:
-                        raise ApiError(ERRORS.get(response.status, "星趴数据服务暂不可用。"))
+                        raise ApiError(ERRORS.get(response.status, "星趴数据服务暂不可用。"), response.status)
                     raw = bytearray()
                     async for chunk in response.content.iter_chunked(65536):
                         raw.extend(chunk)
@@ -99,7 +102,7 @@ class AstralAPI:
             self.retry_at = loop.time() + 30
         raise ApiError(ERRORS.get(int(code), "游戏拒绝了请求。")
                        if str(code).isascii() and str(code).isdigit() and len(str(code)) <= 8
-                       else "游戏拒绝了请求。")
+                       else "游戏拒绝了请求。", code)
 
     async def session_request(self, user_id, path, *, params=None, timeout=20):
         lock = self.locks.setdefault(user_id, asyncio.Lock())
@@ -107,6 +110,12 @@ class AstralAPI:
             try:
                 return (await self.request(path, body={"user_id": user_id, **(params or {})},
                                            timeout=timeout)).get("data")
+            except ApiError as exc:
+                if str(exc.code) not in ("401", "404"):
+                    raise
+                if user_id.startswith("bot:"):
+                    raise ApiError("查询账号授权异常，请联系管理员检查 API Key 并私聊 /星趴Bot登录。") from None
+                raise ApiError("授权失效，请发送 /星趴登录，扫码后发送 /星趴登录 确认。若仍失败，请联系管理员检查 API Key。") from None
             finally:
                 await asyncio.sleep(0.3)
 
@@ -115,6 +124,11 @@ class AstralAPI:
         url = envelope.get("url")
         if not isinstance(url, str) and isinstance(envelope.get("data"), dict):
             url = envelope["data"].get("url")
+        if not url:
+            data = envelope.get("data")
+            token = envelope.get("token") or (data.get("token") if isinstance(data, dict) else None)
+            if isinstance(token, str) and re.fullmatch(r"[a-zA-Z0-9_.~-]{1,512}", token):
+                url = BASE_URL.rstrip("/") + "/?" + urlencode({"token": token})
         if not isinstance(url, str) or len(url) > 2048 or any(ord(c) < 32 for c in url):
             raise ApiError("登录服务未返回有效链接。")
         try:

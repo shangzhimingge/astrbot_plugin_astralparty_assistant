@@ -85,7 +85,7 @@ def test_confirm_login_town_and_rank_are_scoped_to_requester(plugin):
         "player": {"roleCard": {"122": {"defId": 122, "fightCount": 8}}},
     })
     api.town = AsyncMock(return_value={"completed": 2, "score": 80})
-    assert "请在私聊" in send(plugin.user_login, QQEvent())
+    assert "请在私聊" in send(plugin.query_bot_login, QQEvent())
     assert "完成后发送" in send(plugin.user_login, owner)
     assert len(owner.sent) == 1 and not Path(owner.sent[0][1]).exists()
     assert "先获取" in send(plugin.user_login, other, "确认")
@@ -209,3 +209,48 @@ def test_bad_assets_keep_local_names(plugin, data):
     assert asyncio.run(query.sync_matches("1234567"))[0]["map"] == "星趴·梦想号"
     assert asyncio.run(query.card_labels()) == {}
     query.api.request.assert_awaited_once()
+@pytest.mark.parametrize("handler,args", [
+    ("player_fights", ()), ("friends", ()), ("my_guild", ()), ("play_town", ("2",)),
+    ("watch_players", ("好友",)),
+])
+def test_guest_gets_login_instructions_before_api(plugin, handler, args):
+    plugin.query.api.request = AsyncMock()
+    event = QQEvent()
+    result = send(getattr(plugin, handler), event, *args)
+    assert "/星趴登录" in result and "/星趴登录 确认" in result
+    plugin.query.api.request.assert_not_awaited()
+    assert event.sent == []
+
+
+def test_group_login_limited_to_same_sender_and_group(plugin):
+    api = plugin.query.api
+    api.login_url = AsyncMock(return_value="https://example.invalid/login?token=demo")
+    api.login = AsyncMock(return_value={"account": {"playerId": 1234567, "nick": "玩家"},
+                                       "player": {"roleCard": {"122": {"fightCount": 12}}}})
+    owner = QQEvent()
+    assert "本人授权" in send(plugin.user_login, owner)
+    assert "原会话" in send(plugin.player_fights, owner)
+    for other in [QQEvent(sender="98765432"), QQEvent(group="other"), QQEvent(group="")]:
+        assert "原会话" in send(plugin.user_login, other, "确认")
+    api.login.assert_not_awaited()
+    assert "登录已确认" in send(plugin.user_login, owner, "确认")
+    api.login.assert_awaited_once_with("qq:12345678")
+    assert "12 场" in send(plugin.player_fights, owner)
+    assert "12 场" in send(plugin.group_ranking, owner, "全角色")
+    assert "请先获取" in send(plugin.user_login, owner, "确认")
+
+
+def test_group_login_disabled_and_uid_mismatch(plugin):
+    owner = QQEvent()
+    api = plugin.query.api
+    api.login_url = AsyncMock(return_value="https://example.invalid/login")
+    plugin.config["group_login"] = False
+    assert "私聊" in send(plugin.user_login, owner)
+    api.login_url.assert_not_awaited()
+    plugin.config["group_login"] = True
+    plugin.query.store.bind("qq:12345678", "1234567")
+    api.login = AsyncMock(return_value={"account": {"playerId": 8888888}, "player": {}})
+    send(plugin.user_login, owner)
+    assert "未更改绑定" in send(plugin.user_login, owner, "确认")
+    assert plugin.query.store.uid("qq:12345678") == "1234567"
+    assert plugin.query.store.verified_uid("qq:12345678") is None

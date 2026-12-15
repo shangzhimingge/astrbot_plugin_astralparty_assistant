@@ -1,0 +1,114 @@
+"""Exercise structured report routing with synthetic game data and no live session."""
+import importlib
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+from PIL import Image
+
+from test_cards import load_plugin
+from test_query_commands import QQEvent, send
+
+reports = importlib.import_module(Path(__file__).resolve().parents[1].name + ".reports")
+
+
+@pytest.fixture
+def plugin(monkeypatch, tmp_path):
+    try:
+        font = reports.find_font()
+    except OSError:
+        font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    return load_plugin(monkeypatch, tmp_path, config={"font_path": font, "image_output": True})
+
+
+def capture(event):
+    sizes = []
+
+    async def save(message):
+        kind, path = message
+        assert kind == "image"
+        with Image.open(path) as im:
+            sizes.append((im.format, im.size))
+        event.sent.append(message)
+    event.send = save
+    return sizes
+
+
+def test_image_guides_and_cleanup(plugin):
+    event = QQEvent()
+    sizes = capture(event)
+    assert send(plugin.help, event) == ""
+    assert send(plugin.detailed_help, event) == ""
+    assert len(sizes) == 2
+    assert sizes[0][0] == "PNG"
+    assert sizes[1][1][1] > sizes[0][1][1]
+    assert all(not Path(message[1]).exists() for message in event.sent)
+
+
+def test_rejected_help_image_uses_text(plugin):
+    event = QQEvent()
+    event.send = AsyncMock(side_effect=ValueError("failed"))
+    text = send(plugin.help, event)
+    assert "/星趴详细帮助" in text and "/星趴排行 全角色" in text
+    assert not list((plugin.query.data_dir / "renders").glob("*.png"))
+
+
+def test_match_grid_and_archive(plugin):
+    uid = "1234567"
+    query = plugin.query
+    query.store.bind("qq:12345678", uid)
+    query.display = AsyncMock(return_value={"name": "长名字"*22, "lv": 29, "isOnline": False,
+        "record": [{"replayId": 987610 + i, "mapType": 2, "players": [
+            {"playerId": uid, "name": "查询本人", "heroId": 122, "playerLevel": 29,
+             "heroStar": 3, "isWin": i % 2 == 0}]} for i in range(10)]})
+    event = QQEvent()
+    sizes = capture(event)
+    assert send(plugin.player_matches, event) == ""
+    total, records = query.store.history(uid, 1)
+    assert total == 10 and {r["rank"] for r in records} == {"胜利", "失败"}
+    assert records[0]["players"][0]["stars"] == 3
+    assert str(records[0]["players"][0]["uid"]) == uid
+    assert send(plugin.player_history, event) == ""
+    assert len(sizes) == 2 and sizes[0] == sizes[1]
+
+
+def test_counts_and_podium_scope(plugin):
+    query = plugin.query
+    store = query.store
+    for n in range(6):
+        actor, uid = f"qq:{12345678+n}", str(1234567+n)
+        store.verify(actor, uid)
+        store.touch(actor, "test-qq:group-a" if n < 5 else "test-qq:group-b")
+        store.save_counts(actor, uid, f"玩家{n}", {"122": n, "": n})
+    assert [row[2] for row in store.podiums("test-qq:group-a")["122"]] == [4, 3, 2]
+    assert [row[2] for row in store.podiums("")["122"]] == [5, 4, 3]
+    event = QQEvent()
+    sizes = capture(event)
+    assert send(plugin.group_ranking, event, "全角色") == ""
+    assert len(sizes) == 1
+    query.api.login = AsyncMock(return_value={"account": {"playerId": 1234567, "nick": "玩家"},
+        "player": {"roleCard": {str(n): {"fightCount": n, "lv": 5} for n in range(101, 130)}}})
+    event = QQEvent(group="")
+    sizes = capture(event)
+    assert send(plugin.player_fights, event) == ""
+    assert len(sizes) == 1
+
+
+def test_guild_and_friends_are_scoped(plugin):
+    plugin.config["image_output"] = False
+    api = plugin.query.api
+    api.query = AsyncMock(return_value={"guilds": [{"guildId": 17, "name": "示例公会"}]})
+    assert "示例公会" in send(plugin.guild_search, QQEvent(), "示例", "2")
+    api.query.assert_awaited_with(plugin.query.bot_id, "SearchGuildC2S", name="示例", page=2)
+    assert "ID 17" in send(plugin.guild_search, QQEvent(), "17")
+    assert "私聊" in send(plugin.my_guild, QQEvent())
+    assert "私聊" in send(plugin.friends, QQEvent())
+    owner = QQEvent(group="")
+    assert "登录" in send(plugin.my_guild, owner)
+    plugin.query.store.verify("qq:12345678", "1234567")
+    api.session_request = AsyncMock(return_value={"guild": {"name": "我的公会"}})
+    assert "我的公会" in send(plugin.my_guild, owner)
+    api.session_request.assert_awaited_once_with("qq:12345678", "/game-api/exec/GetGuildInfoC2S")
+    api.friends = AsyncMock(return_value={"friends": []})
+    assert "暂无好友" in send(plugin.friends, owner, "2")
+    api.friends.assert_awaited_once_with("qq:12345678", 2)

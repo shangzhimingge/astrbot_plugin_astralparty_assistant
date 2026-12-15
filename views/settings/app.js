@@ -66,7 +66,8 @@ function renderSettings(data) {
   uid = data.bot_uid;
   manual = new Map((savedConfig.role_overrides || []).filter(v => typeof v === "string").map(v => v.split(":")));
   original = JSON.stringify([...manual]);
-  $("sync").title = "图鉴数据时间：" + data.synced_at;
+  const date = new Date(data.synced_at);
+  $("summary").textContent = "图鉴更新于 " + date.toLocaleString("zh-CN", {hour12:false, dateStyle:"medium",timeStyle:"short"});
   renderRoster();
   keyConfigured = data.api_key_configured;
   showAccount();
@@ -178,7 +179,11 @@ function renderRoster() {
   const current = h => manual.get(h.id) || h.base;
   const missing = heroes.filter(h => !current(h)).length;
   const assigned = heroes.filter(h => manual.has(h.id)).length;
-  $("summary").textContent = "共 " + heroes.length + " 名角色　·　" + missing + " 待分类　·　" + assigned + " 手动指定";
+  $("total").textContent = heroes.length;
+  $("missing").textContent = missing;
+  $("assigned").textContent = assigned;
+  document.querySelectorAll("[data-filter]").forEach(button =>
+    button.setAttribute("aria-pressed", button.dataset.filter === filter.value));
   const active = document.activeElement?.dataset?.hero;
   list.replaceChildren();
   const ordered = [...heroes].sort((a, b) => Number(!!a.base) - Number(!!b.base));
@@ -215,6 +220,7 @@ function renderRoster() {
       renderRoster();
       renderControls();
     };
+    row.dataset.role = code || "unknown";
     row.append(pic, intro, source, select);
     list.append(row);
     if (active === hero.id) select.focus({preventScroll: true});
@@ -223,6 +229,14 @@ function renderRoster() {
   if (active && !list.contains(document.activeElement)) filter.focus({preventScroll: true});
 }
 
+document.querySelectorAll("[data-filter]").forEach(button => {
+  button.onclick = () => { $("filter").value = button.dataset.filter; renderRoster(); };
+});
+$("reset").onclick = () => {
+  $("search").value = $("filter").value = "";
+  renderRoster();
+  $("search").focus();
+};
 $("search").oninput = $("filter").onchange = renderRoster;
 $("search").onkeydown = e => { if (e.key === "Enter") e.preventDefault(); };
 

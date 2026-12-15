@@ -53,5 +53,11 @@
     "type": "list",
     "default": [],
     "hint": "每行 角色ID:定位，如 130:support。支持 support、attack、card、damage、tank、any（仅自由位）。移除条目恢复自动。"
+  },
+  "group_login": {
+    "description": "允许个人账号在群内扫码登录",
+    "type": "bool",
+    "default": true,
+    "hint": "群成员均可看到授权二维码和链接，确认限原群发起人。建议仅在可信群开启；Bot 账号仍限管理员私聊。"
   }
 }

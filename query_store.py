@@ -181,3 +181,24 @@ class QueryStore:
             return list(db.execute("SELECT r.uid, MIN(r.name), MAX(r.games) AS total "
                                    "FROM role_count r WHERE " + " AND ".join(filters) +
                                    " GROUP BY r.uid ORDER BY total DESC, r.uid LIMIT 20", args))
+
+    def podiums(self, channel):
+        """Take a single snapshot, scoped before deduplication and ranking."""
+        sql = """
+            WITH totals AS (
+              SELECT role, uid, MIN(name) AS name, MAX(games) AS games
+              FROM role_count r
+              WHERE role <> '' AND games > 0 AND (? = '' OR EXISTS (
+                SELECT 1 FROM member m WHERE m.actor = r.actor AND m.channel = ?
+              )) GROUP BY role, uid
+            ), ranked AS (
+              SELECT *, ROW_NUMBER() OVER (PARTITION BY role ORDER BY games DESC, uid) AS pos
+              FROM totals
+            )
+            SELECT role, uid, name, games FROM ranked WHERE pos <= 3 ORDER BY role, pos
+        """
+        result = {}
+        with self.db() as db:
+            for role, uid, name, games in db.execute(sql, (channel, channel)):
+                result.setdefault(role, []).append((uid, name, games))
+        return result

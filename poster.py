@@ -119,15 +119,19 @@ class Sheet:
         self.pen.text((x, y), value, fill=color, font=face, anchor="lm")
 
     def export(self, folder):
-        folder.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=folder, suffix=".png", delete=False) as out:
-            try:
-                self.image.save(out, "PNG")
-                return out.name
-            except Exception:
-                out.close()
-                Path(out.name).unlink(missing_ok=True)
-                raise
+        return export_png(self.image, folder)
+
+
+def export_png(image, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, suffix=".png", delete=False) as out:
+        try:
+            image.save(out, "PNG")
+            return out.name
+        except Exception:
+            out.close()
+            Path(out.name).unlink(missing_ok=True)
+            raise
 
 
 def render_card(data, output_dir, font_path=""):

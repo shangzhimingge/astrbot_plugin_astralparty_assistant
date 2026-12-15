@@ -72,3 +72,10 @@ def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
         assert len(requests) == 7
 
     asyncio.run(exercise())
+@pytest.mark.parametrize("actor,hint", [("qq:12345678", "/星趴登录 确认"), ("bot:demo", "/星趴Bot登录")])
+def test_expired_session_hint(actor, hint):
+    from unittest.mock import AsyncMock
+    api = module.AstralAPI({})
+    api.request = AsyncMock(side_effect=module.ApiError("session", 404))
+    with pytest.raises(module.ApiError, match=hint):
+        asyncio.run(api.login(actor))

@@ -10,10 +10,11 @@ from .draft import CatalogError, plan
 from .library import CatalogStore
 from .poster import AvatarCache, TEMPLATE_PATH, prepare_card, render_card
 from .config_view import PLUGIN_ID, PRIVATE_KEY_PATH, import_private_key, register_settings_page
+from .reports import guide
 from .query_commands import HELP as QUERY_HELP, QueryCommands, send_qq_help
 
 
-@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行。", "1.8.0")
+@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行。", "1.9.0")
 class MyPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -143,12 +144,42 @@ class MyPlugin(Star):
         """查看数据时间、角色与地图数量。"""
         yield event.plain_result(self.catalog.status())
 
-    @filter.command("星趴帮助", alias={"星趴详细帮助"})
+    @filter.command("星趴帮助", alias={"趴帮助"})
     async def help(self, event: AstrMessageEvent):
-        """查看星趴命令。"""
+        """发送常用指令图片。"""
         if self.config.get("qq_help_buttons", False) and await send_qq_help(event):
             return
-        yield event.plain_result(QUERY_HELP)
+        if not self.config.get("image_output", True):
+            yield event.plain_result(QUERY_HELP)
+            return
+        report = guide()
+        async for reply in self.query.card(event, report.title, report.subtitle, report.fallback, report):
+            yield reply
+
+    @filter.command("星趴详细帮助", alias={"趴详细帮助"})
+    async def detailed_help(self, event: AstrMessageEvent):
+        """按权限和使用场景展示参数说明。"""
+        report = guide(True)
+        async for reply in self.query.card(event, report.title, report.subtitle, report.fallback, report):
+            yield reply
+
+    @filter.command("星趴查公会", alias={"趴查公会"})
+    async def guild_search(self, event: AstrMessageEvent, keyword: str = "", page: str = ""):
+        """按名称搜索或按公会 ID 查询。"""
+        async for reply in self.query.run(event, "查公会", [v for v in (keyword, page) if v]):
+            yield reply
+
+    @filter.command("星趴我的公会", alias={"趴我的公会"})
+    async def my_guild(self, event: AstrMessageEvent):
+        """私聊查询本人已授权账号的公会。"""
+        async for reply in self.query.run(event, "我的公会", []):
+            yield reply
+
+    @filter.command("星趴好友", alias={"趴好友"})
+    async def friends(self, event: AstrMessageEvent, page: str = ""):
+        """私聊查询好友状态。"""
+        async for reply in self.query.run(event, "好友", [page] if page else []):
+            yield reply
 
     @filter.regex(r"(?i)^/?uid\?[1-9][0-9]{0,19}$")
     async def compact_uid_query(self, event: AstrMessageEvent):
@@ -162,39 +193,39 @@ class MyPlugin(Star):
         async for result in self.query.run(event, "UID", [v for v in [first] if v]):
             yield result
 
-    @filter.command("星趴数据")
+    @filter.command("星趴数据", alias={"趴数据"})
     async def player_data(self, event: AstrMessageEvent, first: str = ""):
         """查询玩家数据。"""
         async for result in self.query.run(event, "数据", [v for v in [first] if v]):
             yield result
 
-    @filter.command("星趴战绩")
+    @filter.command("星趴战绩", alias={"趴战绩"})
     async def player_matches(self, event: AstrMessageEvent, first: str = "", second: str = ""):
         """最近十局或指定单局战绩。"""
         async for result in self.query.run(event, "战绩", [v for v in [first, second] if v]):
             yield result
 
-    @filter.command("星趴历史战绩")
+    @filter.command("星趴历史战绩", alias={"趴历史战绩"})
     async def player_history(self, event: AstrMessageEvent, first: str = "", second: str = "", third: str = ""):
         """分页查看本地历史战绩。"""
         async for result in self.query.run(event, "历史战绩", [v for v in [first, second, third] if v]):
             yield result
 
-    @filter.command("星趴手牌")
+    @filter.command("星趴手牌", alias={"趴手牌"})
     async def player_hands(self, event: AstrMessageEvent, first: str = ""):
         """查看合作观战公开手牌。"""
         async for result in self.query.run(event, "手牌", [v for v in [first] if v]):
             yield result
 
-    @filter.command("星趴评分")
+    @filter.command("星趴评分", alias={"趴评分"})
     async def player_scores(self, event: AstrMessageEvent, first: str = "", second: str = ""):
         """查询当前或指定单局评分。"""
         async for result in self.query.run(event, "评分", [v for v in [first, second] if v]):
             yield result
 
-    @filter.command("星趴登录", alias={'星趴其他端登录'})
+    @filter.command("星趴登录", alias={'星趴其他端登录', '趴登录', '趴其他端登录'})
     async def user_login(self, event: AstrMessageEvent, first: str = ""):
-        """私聊授权游戏账户。"""
+        """在群聊或私聊授权个人账号，在原会话确认。"""
         async for result in self.query.run(event, "登录", [v for v in [first] if v]):
             yield result
 
@@ -204,25 +235,25 @@ class MyPlugin(Star):
         async for result in self.query.run(event, "Bot登录", [v for v in [first] if v]):
             yield result
 
-    @filter.command("星趴小镇")
+    @filter.command("星趴小镇", alias={"趴小镇"})
     async def play_town(self, event: AstrMessageEvent, first: str = ""):
         """在已授权账号执行小镇操作。"""
         async for result in self.query.run(event, "小镇", [v for v in [first] if v]):
             yield result
 
-    @filter.command("星趴场次")
+    @filter.command("星趴场次", alias={"趴场次"})
     async def player_fights(self, event: AstrMessageEvent):
-        """私聊查询已授权账号角色场次。"""
+        """查询已授权账号角色场次。"""
         async for result in self.query.run(event, "场次", [v for v in [] if v]):
             yield result
 
-    @filter.command("星趴排行")
+    @filter.command("星趴排行", alias={"趴排行"})
     async def group_ranking(self, event: AstrMessageEvent, first: str = ""):
         """查询本群场次排行。"""
         async for result in self.query.run(event, "排行", [v for v in [first] if v]):
             yield result
 
-    @filter.command("星趴总排行")
+    @filter.command("星趴总排行", alias={"趴总排行"})
     async def bot_ranking(self, event: AstrMessageEvent, first: str = ""):
         """查询本机器人收录的场次排行。"""
         async for result in self.query.run(event, "总排行", [v for v in [first] if v]):

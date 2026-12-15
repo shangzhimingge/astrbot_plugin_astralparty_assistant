@@ -106,12 +106,14 @@ def record_summary(item, hero_name, map_names=None):
     if played >= 10**12:
         played //= 1000
     details = first(item, "data", "players", default=[])
-    if not hero and isinstance(details, list):
-        own = next((p for p in details if number(first(p, "playerId")) == item.get("_target")), None)
-        if own:
-            hero = first(own, "heroId")
-            rank = number(first(own, "rank"))
-            mode = MODES.get(str(first(own, "mapType")))
+    target = item.get("_target")
+    candidates = details.values() if isinstance(details, dict) else details if isinstance(details, list) else ()
+    own = next((p for p in candidates if target and number(first(p, "playerId", "player_id")) == target), {})
+    if own:
+        hero = hero or first(own, "heroId", "hero_id") or first(own.get("hero"), "heroId", "hero_id")
+        rank = rank or number(first(own, "rank"))
+        mode = mode or MODES.get(str(first(own, "mapType")))
+    win = first(item, "isWin", "win", default=first(own, "isWin", "win"))
     map_label = (map_names or {}).get(map_id) or MAP_NAMES.get(map_id, mode or "地图未返回")
     return {
         "replay": str(replay) if replay else "",
@@ -120,8 +122,8 @@ def record_summary(item, hero_name, map_names=None):
         "map": clean(first(item, "mapName", "map_name"), map_label),
         "hero": hero_name(hero) if number(hero) else "角色未返回",
         "rank": "第 " + str(rank) + " 名" if rank and mode == "标准对战" else (
-            "胜利" if first(item, "isWin", "win") is True else
-            "失败" if first(item, "isWin", "win") is False else "结果未返回"
+            "胜利" if win is True else
+            "失败" if win is False else "结果未返回"
         ),
         "players": player_rows(details, hero_name),
     }
@@ -132,6 +134,15 @@ def recent_matches(display, hero_name, uid, map_names=None):
     if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
         raise ApiError("近期战绩的响应格式未识别。")
     normalized = [record_summary({**item, "_target": int(uid)}, hero_name, map_names) for item in records[:10]]
+    if normalized:
+        name = clean(first(display, "name", "nick"), "")
+        level = number(first(display, "lv", "level", "playerLevel"))
+        if name:
+            normalized[0]["owner"] = name
+        if level is not None:
+            normalized[0]["owner_level"] = level
+        if isinstance(display.get("isOnline"), bool):
+            normalized[0]["status"] = offline_status(display)
     if normalized and all(r["index"] is not None and r["index"] <= 9 for r in normalized):
         indices = {r["index"] for r in normalized}
     else:
@@ -160,7 +171,9 @@ def player_rows(raw_players, hero_name):
             "gold": number(first(item, "gold", default=first(first(item, "hero"), "gold"))),
             "rank": number(first(item, "rank")),
             "slot": number(first(item, "slot")),
-            "level": number(first(item, "playerLevel")),
+            "level": number(first(item, "playerLevel", "lv")),
+            "uid": number(first(item, "playerId", "player_id")),
+            "stars": number(first(item, "heroStar", "star", default=first(item.get("hero"), "star"))),
         })
     return players
 
@@ -215,7 +228,7 @@ def room_players(data, hero_name):
     return room, entries
 
 
-def role_fight_counts(card_data):
+def role_cards(card_data):
     if not isinstance(card_data, (dict, list)):
         raise ApiError("登录接口未返回可用的角色场次。")
     cards = card_data.items() if isinstance(card_data, dict) else ((None, c) for c in card_data)
@@ -223,8 +236,12 @@ def role_fight_counts(card_data):
     for key, card in cards:
         role = number(first(card, "heroId", "roleId", "defId", default=key))
         games = number(first(card, "fightCount"))
-        if role and games is not None:
-            counts[str(role)] = games
+        if isinstance(card, dict) and role and games is not None:
+            counts[str(role)] = card
     if not counts and card_data:
         raise ApiError("角色场次的响应格式未识别。")
     return counts
+
+
+def role_fight_counts(card_data):
+    return {key: number(card["fightCount"]) for key, card in role_cards(card_data).items()}
