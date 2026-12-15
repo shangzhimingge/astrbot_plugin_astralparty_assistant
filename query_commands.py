@@ -12,7 +12,7 @@ from .astral_api import ApiError, AstralAPI
 from .poster import render_query_card
 from .reports import Report, level_label, render_report, render_login
 from .library import now_cst
-from .query_models import (METRICS, account_profile, clean, detail_match, first, merge_match,
+from .query_models import (METRICS, account_profile, clean, detail_match, first, has_pve_potential, merge_match,
                            number, offline_status, player_display, player_info,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
                            room_players, time_label)
@@ -625,7 +625,7 @@ class QueryCommands:
             lv = role_level(card)
             if lv == 0 and count > 0 and number(first(card.get("pveStrengthen"), "level")) is None:
                 lv = None  # Played cards can expose a placeholder zero.
-            breakthrough = card.get("isBreakThrough") is True
+            breakthrough = has_pve_potential(card)
             grid.append((role, hero, count, lv, number(first(card, "star", "heroStar")), breakthrough))
             rows.append((hero, f"{count} 场 · {level_label(lv, breakthrough)}"))
         level = number(first(player, "lv", "level"))

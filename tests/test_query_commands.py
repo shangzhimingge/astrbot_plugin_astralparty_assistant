@@ -350,3 +350,26 @@ def test_diagnostic_record_data_array(plugin, mode, rank, gave_up, explicit, exp
         assert idx == 7 and uid == "1234567" and row["rank"] == expected
         assert row["players"][1]["stars"] == 3 and row["players"][1]["level"] == 16
     q.api.record.assert_awaited_once_with(q.bot_id, "1234567", 7)
+
+
+@pytest.mark.parametrize("role,flag,talents,expected", [
+    (302, False, [30201], True),
+    (129, True, [], False),
+    (101, True, [10101], True),
+    (115, True, [11501], True),
+    (127, True, [], False),
+    (302, False, ["30201"], True),
+    (129, True, [0, False, None, "bad"], False),
+    (129, True, None, False),
+    (129, True, "[]", False),
+])
+def test_pve_potential_drives_frame_and_text(plugin, role, flag, talents, expected):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    card = {"defId": role, "lv": 0 if role == 302 else 6, "fightCount": 10,
+            "isBreakThrough": flag, "pveStrengthen": {"level": 6, "exp": 0, "talent": talents}}
+    query.api.login = AsyncMock(return_value={"account": {"playerId": 1234567},
+                                              "player": {"roleCard": [card]}})
+    report = asyncio.run(query.counts(QQEvent(), []))
+    assert report.items[0][-1] is expected
+    assert report.fallback[0][1] == ("10 场 · Lv.6★" if expected else "10 场 · Lv.6")

@@ -325,6 +325,12 @@ def role_fight_counts(card_data):
     return {key: number(card["fightCount"]) for key, card in role_cards(card_data).items()}
 
 
+def has_pve_potential(card):
+    """The card's top-level isBreakThrough is independent of PvE talents."""
+    talents = first(card.get("pveStrengthen"), "talent")
+    return isinstance(talents, list) and any(number(item) for item in talents)
+
+
 def role_level(card):
     """A zero placeholder must not mask a populated PvE or secondary level."""
     pve = number(first(card.get("pveStrengthen"), "level"))
