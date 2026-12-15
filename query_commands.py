@@ -16,7 +16,7 @@ from .library import now_cst
 from .query_models import (METRICS, account_profile, clean, detail_match, first, has_pve_potential, merge_match,
                            number, offline_status, player_display, player_info, player_rows,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
-                           room_players, time_label)
+                           room_players, score_diagnostic, time_label)
 from .query_store import QueryStore
 
 # Card.defId -> STRCard name, not STRItem (inventory items).
@@ -520,12 +520,17 @@ class QueryCommands:
                 await asyncio.sleep(0.6)
 
     async def scores(self, event, args):
-        target, index = match_args(args)
+        diagnostic = args[:1] == ["诊断"]
+        if diagnostic:
+            require_private(event)
+        target, index = match_args(args[1:] if diagnostic else args)
+        if diagnostic and (target or mention_of(event)):
+            raise ValueError("请私聊发送 /星趴评分 诊断 [0–9]，仅检查自己的绑定。")
         uid = self.target(event, target)
         if index is None:
             subtitle = f"UID {uid} · 当前合作对局"
-            room, _ = await self.snapshot(uid, scoring=True)
-            records = player_rows(first(room, "players", "Players"), self.hero_name, room.get("achieve"))
+            data, _ = await self.snapshot(uid, scoring=True)
+            records = player_rows(first(data, "players", "Players"), self.hero_name, data.get("achieve"))
         else:
             # Query the selected record directly, without an unrelated catalog or profile refresh.
             data = await self.score_read("单局战绩", self.api.record, self.bot_id, uid, index)
@@ -533,6 +538,8 @@ class QueryCommands:
             subtitle = f"UID {uid} · 战绩编号 {index}"
         if not records:
             raise ApiError("接口未返回可用于评分的玩家数据。")
+        if diagnostic:
+            return score_diagnostic(data, records)
         return self.score_report(records, subtitle, uid)
 
     @staticmethod
@@ -556,6 +563,8 @@ class QueryCommands:
         else:
             title, label = "星趴对局明细", "评分"
             subtitle += " · 本局暂无评分"
+            if not any(p["stats"] for p in records):
+                subtitle += "（仅识别到基础资料）"
 
         scores = [p["score"] for p in records]
         if totals:
@@ -582,7 +591,7 @@ class QueryCommands:
             summary = f"{label} {shown}" + (" / 100" if totals else "") + (" · MVP" if mvp else "")
             stats = " | ".join(f"{key} {value}" for key, value in zip(METRICS.values(), values))
             rows.append((name, "\n".join(filter(None, (summary, stats, info)))))
-        rows.append(("说明", "— 表示未返回；星币为余额，金币为统计值。"))
+        rows.append(("说明", "— 表示未获取；星币为余额，金币为统计值。"))
         return Report("scores", title, subtitle, items, rows)
 
     async def login(self, event, args, *, bot=False):

@@ -512,3 +512,51 @@ def test_live_hero_cond_fields_and_no_invented_gold(plugin):
     assert "贡献评分 62.00 / 100 · MVP" in result
     assert "击杀 0 | 死亡 0 | 输出 38 | 承伤 4 | 治疗 26 | 金币 83 | 转账 30" in result
     assert "金币 —" in result and "金币 49" not in result
+
+
+def test_score_diagnostic_requires_private_bound_target(plugin):
+    q = plugin.query
+    q.api.record = AsyncMock()
+    q.api.player = AsyncMock()
+    assert "私聊" in send(plugin.player_scores, QQEvent(), "诊断", "9")
+    private = QQEvent(group="")
+    assert "绑定" in send(plugin.player_scores, private, "诊断", "9")
+    q.store.bind("qq:12345678", "1234567")
+    for arg in ("10", "-1", "9876543"):
+        assert "仅检查自己的绑定" in send(plugin.player_scores, private, "诊断", arg)
+    other = QQEvent(group="", mentions=["87654321"])
+    assert "仅检查自己的绑定" in send(plugin.player_scores, other, "诊断")
+    q.api.record.assert_not_awaited()
+    q.api.player.assert_not_awaited()
+
+
+def test_score_diagnostic_no_stats_then_unknown_path(plugin):
+    q = plugin.query
+    q.store.bind("qq:12345678", "1234567")
+    row = {"playerId": "1234567", "name": "私密昵称", "gold": 26, "lv": 1, "playerLevel": 29}
+    q.api.record = AsyncMock(return_value={"recordData": [row]})
+    event = QQEvent(group="")
+    result = send(plugin.player_scores, event, "诊断", "9")
+    q.api.record.assert_awaited_once_with(q.bot_id, "1234567", 9)
+    assert "未发现已知" in result and "金币 0/1" in result and "个人评分 0/1" in result
+    row["SecretKey"] = {"1234567": {"totalDamage": 99182, "rating": "secret-value"}}
+    result = send(plugin.player_scores, event, "诊断", "9")
+    assert "发现候选字段" in result and "recordData[].*.*.totalDamage:int" in result
+    for private in ("私密昵称", "1234567", "99182", "SecretKey", "secret-value"):
+        assert private not in result
+    row["playerId"] = "999999"
+    assert "UID 不符" in send(plugin.player_scores, event, "诊断", "9")
+
+
+def test_live_score_diagnostic_counts_zero_and_omits_values(plugin):
+    q = plugin.query
+    q.store.bind("qq:12345678", "1234567")
+    q.api.player = AsyncMock(return_value=player(roomId=123, roomServerId=2))
+    q.api.room = AsyncMock(return_value={"mapType": 4, "players": [
+        {"nick": "私密昵称", "hero": {"cond": {"totalDie": 0, "totalDamage": 91234}}},
+        {"nick": "其他队员", "rating": 7.65},
+    ]})
+    result = send(plugin.player_scores, QQEvent(group=""), "诊断")
+    assert "个人评分 1/2" in result and "死亡 1/2" in result and "输出 1/2" in result
+    assert "players[].hero.cond.totalDamage:int" in result
+    assert all(value not in result for value in ("私密昵称", "91234", "7.65", "其他队员"))

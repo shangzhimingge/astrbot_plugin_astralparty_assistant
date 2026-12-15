@@ -53,7 +53,8 @@ DETAIL = [
         ("/星趴数据 [目标]  ·  /星趴手牌 [目标]", "手牌仅限公开合作局"),
         ("/星趴战绩 [目标] [0–9]", "附序号查看单局详情"),
         ("/星趴历史战绩 [目标] 页 2", "每页十局，按本地归档"),
-        ("/星趴评分 [目标] [0–9]", "实时或按战绩编号查评分与明细")]),
+        ("/星趴评分 [目标] [0–9]", "实时或按战绩编号查评分与明细"),
+        ("/星趴评分 诊断 [0–9]", "私聊检查自己的评分字段")]),
     ("03", "个人账号 · 登录后使用", [
         ("/星趴登录 [确认/退出]", "群聊或私聊，原会话确认"),
         ("/星趴其他端登录 [渠道]", "以授权页实际选项为准"),
@@ -217,8 +218,7 @@ def draw_scores(font, report):
         edge = "#E9B449" if mvp else ("#FFC4D6" if row["own"] else LINE)
         page.box(28, y, 1024, 236, "#FFFCF4" if mvp else WHITE, edge)
         page.avatar(player["hero_id"], 107, y+67, 42, edge)
-        name = player["name"] + ("  ·  查询对象" if row["own"] else "")
-        page.text(178, y+43, name, 31, INK, 566, bold=True)
+        page.text(178, y+43, player["name"], 31, ROSE if row["own"] else INK, 566, bold=True)
         detail = "  ·  ".join(filter(None, (player["hero"], row["info"])))
         page.text(178, y+91, detail, 23, GRAY, 601)
         if mvp:
@@ -234,7 +234,7 @@ def draw_scores(font, report):
                 page.pen.line((x-70, y+151, x-70, y+214), fill=LINE, width=2)
             page.text(x, y+160, key, 22, GRAY, 120, "mm")
             page.text(x, y+202, value, 30, INK if value != "—" else GRAY, 130, "mm", True)
-    page.text(540, page.image.height-76, "— 表示未返回   ·   星币为余额，金币为统计值", 22, GRAY, 970, "mm")
+    page.text(540, page.image.height-76, "— 表示未获取   ·   星币为余额，金币为统计值", 22, GRAY, 970, "mm")
     return page
 
 

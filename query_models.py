@@ -26,6 +26,61 @@ SNAKE_KEYS = {key: re.sub(r"[A-Z]", lambda m: "_" + m[0].lower(), key)
               for key in (*METRICS, *COND_KEYS.values())}
 
 
+RATING_KEYS = ("rating", "evaluationScore", "evaluation_score", "score")
+
+
+def score_diagnostic(raw, players):
+    """Describe coverage without logging values, arbitrary keys or player identifiers."""
+    allowed = {*METRICS, *SNAKE_KEYS.values(), *RATING_KEYS, "transferGold",
+               "kill", "kills", "deathCount", "deaths", "damage", "damageTaken",
+               "healing", "heal", "finishAchieve", "battleStats", "statistics"}
+    allowed.discard("gold")  # Top-level balance is not cumulative gold.
+    containers = {"data", "recordData", "record", "fightRecord", "detail", "room",
+                  "players", "Players", "playerList", "playerData", "playerInfos",
+                  "playerRecords", "playerDatas", "hero", "stats", "achieve", "cond"}
+    found = set()
+    remaining = 4096
+    truncated = False
+
+    def inspect(obj, path="", depth=0):
+        nonlocal remaining, truncated
+        if depth > 10 or remaining <= 0:
+            truncated = True
+            return
+        remaining -= 1
+        if isinstance(obj, list):
+            for child in obj:
+                if remaining <= 0:
+                    break
+                inspect(child, path + "[]", depth + 1)
+        elif isinstance(obj, dict):
+            for key, child in obj.items():
+                if remaining <= 0:
+                    break
+                segment = key if key in allowed or key in containers else "*"
+                field = f"{path}.{segment}" if path else segment
+                if key in allowed or (key == "gold" and path.endswith("cond")):
+                    found.add(field + ":" + type(child).__name__)
+                inspect(child, field, depth + 1)
+
+    inspect(raw)
+    count = len(players)
+    ratings = sum(p["score"] is not None for p in players)
+    coverage = "、".join(f"{label} {sum(key in p['stats'] for p in players)}/{count}"
+                        for key, label in METRICS.items())
+    if ratings or any(p["stats"] for p in players):
+        summary = "已识别评分相关数据，以下为各项有数据的人数。"
+    elif found:
+        summary = "发现候选字段，但未匹配到队员的有效数值，请核对字段位置和类型。"
+    else:
+        summary = "未发现已知评分或战斗统计字段。星级和星币余额不用于计算评分。"
+    paths = "、".join(sorted(found)[:10])[:700] or "无"
+    if truncated or remaining <= 0 or len(found) > 10 or len(paths) == 700:
+        paths += "（仅显示部分结构）"
+    return (f"星趴评分诊断 · {count} 名队员\n{summary}\n"
+            f"个人评分 {ratings}/{count} · {coverage}\n候选字段及类型：{paths}")
+
+
 def _rating(value):
     # Ratings may be decimal strings. Keep counters, IDs and levels integer-only.
     if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}(?:[.][0-9]{1,12})?", value):
@@ -276,7 +331,7 @@ def player_rows(raw_players, hero_name, achievements=None):
             "hero": hero_name(hero) if number(hero) else "",
             "hero_id": number(hero),
             "stats": stats,
-            "score": metric("rating", "evaluationScore", "evaluation_score", "score", parse=_rating),
+            "score": metric(*RATING_KEYS, parse=_rating),
             "gold": number(first(item, "gold", default=first(first(item, "hero"), "gold"))),
             "rank": number(first(item, "rank")),
             "slot": number(first(item, "slot")),
