@@ -1,0 +1,57 @@
+{
+  "api_key": {
+    "description": "星趴数据服务 API Key",
+    "type": "string",
+    "secret": true,
+    "default": "",
+    "hint": "仅用于服务端查询。填入 Bearer 后面的值，保存即可使用。"
+  },
+  "image_output": {
+    "description": "使用图片展示抽取和查询结果",
+    "type": "bool",
+    "default": true,
+    "hint": "优先本地生成，缺少字体时尝试 AstrBot 渲染服务；失败自动回退文字。"
+  },
+  "font_path": {
+    "description": "本地渲染中文字体路径（可留空）",
+    "type": "string",
+    "default": "",
+    "hint": "留空自动查找微软雅黑、Noto CJK、文泉驿、苹方。AstrBot 官方 Docker 镜像已包含 Noto CJK。"
+  },
+  "auto_update": {
+    "description": "自动同步角色与地图图鉴",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后启动时后台同步，之后按间隔检查。失败时继续使用本地数据。"
+  },
+  "update_interval_hours": {
+    "description": "自动同步间隔（小时）",
+    "type": "int",
+    "default": 24,
+    "hint": "支持 1–720 小时，非法值按 24 小时处理。"
+  },
+  "qq_official_app_id": {
+    "description": "QQ 官方机器人 AppID",
+    "type": "string",
+    "default": "",
+    "hint": "使用 QQ 官机时填写 AppID，用于区分用户 OpenID。OneBot 无需设置。"
+  },
+  "qq_help_buttons": {
+    "description": "QQ 官机帮助菜单的指令按钮",
+    "type": "bool",
+    "default": false,
+    "hint": "需具备 QQ Markdown 和自定义按钮权限。按钮只填入指令，发送失败则回退文本。"
+  },
+  "auto_archive_matches": {
+    "description": "后台归档已绑定 UID 的近期战绩",
+    "type": "bool",
+    "default": false,
+    "hint": "使用独立的 Bot 查询账号，低频归档。关闭时仅在查询战绩时存档。"
+  },
+  "role_overrides": {
+    "description": "手动角色定位（建议在星趴设置中管理）",
+    "type": "list",
+    "default": [],
+    "hint": "每行 角色ID:定位，如 130:support。支持 support、attack、card、damage、tank、any（仅自由位）。移除条目恢复自动。"
+  }
+}

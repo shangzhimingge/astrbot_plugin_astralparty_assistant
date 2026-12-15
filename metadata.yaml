@@ -1,0 +1,14 @@
+name: astrbot_plugin_astralparty_assistant
+display_name: 《吉星派对》助手
+desc: 《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行。
+version: v1.8.0
+author: shangzhimingge
+repo: https://github.com/shangzhimingge/astrbot_plugin_astralparty_assistant
+support_platforms:
+  - aiocqhttp
+  - qq_official
+views:
+  - name: settings
+    target: plugin_page
+    title: 星趴设置
+    description: 扫码登录 Bot 查询账号、管理角色定位、同步图鉴和插件配置。

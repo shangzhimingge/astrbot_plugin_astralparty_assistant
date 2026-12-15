@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box}body{margin:0;width:960px;padding:40px;color:#143449;background:#f0f5f4;font:26px sans-serif}
+header{padding:34px;border-radius:24px;background:#143449;color:#fbc56b;letter-spacing:3px}
+h1{color:white;font-size:48px;margin:16px 0 0}section{display:flex;gap:24px;flex-wrap:wrap;margin:30px 0}
+.slot{display:flex;align-items:center;gap:38px;padding:24px;background:white;border-radius:26px;margin-top:14px}
+.avatar,.placeholder{width:150px;height:150px;border-radius:50%;background:#d4efea;object-fit:cover}
+.placeholder{display:grid;place-items:center;font-size:56px}strong{display:block;font-size:42px;margin:8px 0;overflow-wrap:anywhere}
+b{color:#006d72}
+</style>
+<header>ASTRAL PARTY / ASSISTANT<h1>{{ title|e }}</h1></header>
+<section>{% for key, value in metadata %}<span><b>{{ key|e }}</b> {{ value|e }}</span>{% endfor %}</section>
+{% for player in slots %}
+<div class="slot">
+{% if player.avatar %}<img class="avatar" src="{{ player.avatar|e }}">{% else %}<div class="placeholder">{{ player.name[:1]|e }}</div>{% endif %}
+<div><b>{{ player.number|e }}　{{ player.role|e }}</b><strong>{{ player.name|e }}</strong>{{ player.title|e }}</div>
+</div>
+{% endfor %}

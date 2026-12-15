@@ -1,0 +1,183 @@
+"""Persistent bot bindings, match history and group controls."""
+import json
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from uuid import uuid4
+
+
+class QueryStore:
+    def __init__(self, path):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.db() as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS binding (
+                actor TEXT PRIMARY KEY, uid TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS member (
+                channel TEXT, actor TEXT, activity INTEGER NOT NULL,
+                PRIMARY KEY (channel, actor)
+            );
+            CREATE TABLE IF NOT EXISTS linked (
+                actor TEXT PRIMARY KEY, uid TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS match_record (
+                uid TEXT, replay TEXT, played_at INTEGER NOT NULL, record TEXT NOT NULL,
+                PRIMARY KEY (uid, replay)
+            );
+            CREATE INDEX IF NOT EXISTS match_record_time
+                ON match_record(uid, played_at DESC);
+            CREATE TABLE IF NOT EXISTS subscription (
+                scope TEXT, uid TEXT, PRIMARY KEY (scope, uid)
+            );
+            CREATE TABLE IF NOT EXISTS disabled (
+                channel TEXT, command TEXT, PRIMARY KEY (channel, command)
+            );
+            CREATE TABLE IF NOT EXISTS role_count (
+                actor TEXT, uid TEXT, role TEXT, name TEXT NOT NULL, games INTEGER NOT NULL,
+                PRIMARY KEY (actor, role)
+            );
+            """)
+            db.execute("INSERT OR IGNORE INTO settings VALUES ('bot', ?)", ("bot:" + uuid4().hex,))
+            self.bot_id = db.execute("SELECT value FROM settings WHERE key='bot'").fetchone()[0]
+
+    @contextmanager
+    def db(self):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            yield connection
+
+    def bind(self, actor, uid, channel=""):
+        with self.db() as db:
+            db.execute("INSERT INTO binding VALUES (?, ?) ON CONFLICT(actor) DO UPDATE SET uid=excluded.uid",
+                       (actor, uid))
+            self._touch(db, actor, channel)
+
+    @staticmethod
+    def _touch(db, actor, channel):
+        if channel:
+            db.execute("INSERT INTO member VALUES (?, ?, ?) ON CONFLICT(channel, actor) "
+                       "DO UPDATE SET activity=excluded.activity", (channel, actor, int(time.time())))
+
+    def touch(self, actor, channel):
+        if channel:
+            with self.db() as db:
+                self._touch(db, actor, channel)
+
+    def uid(self, actor):
+        with self.db() as db:
+            row = db.execute("SELECT uid FROM binding WHERE actor=?", (actor,)).fetchone()
+            return row[0] if row else None
+
+    def unlink(self, actor):
+        with self.db() as db:
+            db.execute("DELETE FROM binding WHERE actor=?", (actor,))
+            db.execute("DELETE FROM linked WHERE actor=?", (actor,))
+            db.execute("DELETE FROM role_count WHERE actor=?", (actor,))
+            db.execute("DELETE FROM member WHERE actor=?", (actor,))
+            db.execute("DELETE FROM subscription WHERE scope=?", (actor,))
+
+    def verify(self, actor, uid):
+        with self.db() as db:
+            db.execute("INSERT INTO linked VALUES (?, ?) ON CONFLICT(actor) DO UPDATE SET uid=excluded.uid",
+                       (actor, uid))
+            db.execute("DELETE FROM role_count WHERE actor=? AND uid<>?", (actor, uid))
+            db.execute("INSERT INTO binding VALUES (?, ?) ON CONFLICT(actor) DO UPDATE SET uid=excluded.uid",
+                       (actor, uid))
+
+    def forget_login(self, actor):
+        with self.db() as db:
+            db.execute("DELETE FROM linked WHERE actor=?", (actor,))
+            db.execute("DELETE FROM role_count WHERE actor=?", (actor,))
+
+    def archive_uids(self, after="", limit=120):
+        with self.db() as db:
+            return [row[0] for row in db.execute(
+                "SELECT DISTINCT uid FROM binding WHERE uid>? ORDER BY uid LIMIT ?", (after, limit))]
+
+    def verified_uid(self, actor):
+        with self.db() as db:
+            row = db.execute("SELECT uid FROM linked WHERE actor=?", (actor,)).fetchone()
+            return row[0] if row else None
+
+    def match_save(self, uid, records):
+        rows = [(uid, r["replay"], r["time"] or int(time.time()), json.dumps(r, ensure_ascii=False))
+                for r in records if r["replay"]]
+        if rows:
+            with self.db() as db:
+                db.executemany("INSERT INTO match_record VALUES (?, ?, ?, ?) "
+                               "ON CONFLICT(uid, replay) DO UPDATE SET record=excluded.record, "
+                               "played_at=CASE WHEN played_at > 0 AND json_extract(excluded.record, '$.time') "
+                               "= 0 THEN played_at ELSE excluded.played_at END", rows)
+
+    def history(self, uid, page, limit=10):
+        with self.db() as db:
+            total = db.execute("SELECT COUNT(*) FROM match_record WHERE uid=?", (uid,)).fetchone()[0]
+            rows = db.execute("SELECT record FROM match_record WHERE uid=? "
+                              "ORDER BY played_at DESC, replay DESC LIMIT ? OFFSET ?",
+                              (uid, limit, (page - 1) * limit))
+            return total, [json.loads(row[0]) for row in rows]
+
+    def active_uids(self, channel, limit=120):
+        with self.db() as db:
+            return [uid for (uid,) in db.execute("""
+                SELECT b.uid FROM member m JOIN binding b ON b.actor=m.actor
+                WHERE m.channel=? AND m.activity>=? GROUP BY b.uid
+                ORDER BY MAX(m.activity) DESC, b.uid LIMIT ?
+            """, (channel, int(time.time()) - 7 * 86400, limit))]
+
+    def subscriptions(self, scope, change=None):
+        with self.db() as db:
+            if change:
+                uid, add = change
+                if add:
+                    present = db.execute("SELECT 1 FROM subscription WHERE scope=? AND uid=?",
+                                         (scope, uid)).fetchone()
+                    count = db.execute("SELECT COUNT(*) FROM subscription WHERE scope=?",
+                                       (scope,)).fetchone()[0]
+                    if not present and count >= 120:
+                        raise ValueError("关注列表上限为 120 个 UID。")
+                    db.execute("INSERT OR IGNORE INTO subscription VALUES (?, ?)", (scope, uid))
+                else:
+                    db.execute("DELETE FROM subscription WHERE scope=? AND uid=?", (scope, uid))
+            return [uid for (uid,) in db.execute(
+                "SELECT uid FROM subscription WHERE scope=? ORDER BY uid LIMIT 120", (scope,))]
+
+    def is_disabled(self, channel, command):
+        if not channel:
+            return False
+        with self.db() as db:
+            return db.execute("SELECT 1 FROM disabled WHERE channel=? AND command IN (?, '*')",
+                              (channel, command)).fetchone() is not None
+
+    def set_enabled(self, channel, command, enabled):
+        with self.db() as db:
+            if enabled:
+                db.execute("DELETE FROM disabled WHERE channel=? AND command=?", (channel, command))
+            else:
+                db.execute("INSERT OR IGNORE INTO disabled VALUES (?, ?)", (channel, command))
+
+    def disabled_commands(self, channel):
+        with self.db() as db:
+            return [name for (name,) in db.execute(
+                "SELECT command FROM disabled WHERE channel=? ORDER BY command", (channel,))]
+
+    def save_counts(self, actor, uid, name, counts):
+        with self.db() as db:
+            # Another command may have removed or replaced the account while the request ran.
+            if db.execute("SELECT uid FROM linked WHERE actor=?", (actor,)).fetchone() != (uid,):
+                return
+            db.execute("DELETE FROM role_count WHERE actor=?", (actor,))
+            db.executemany("INSERT INTO role_count VALUES (?, ?, ?, ?, ?)",
+                           [(actor, uid, role, name, games) for role, games in counts.items()])
+
+    def ranking(self, channel="", role=None):
+        filters, args = ["r.role=?"], [role or ""]
+        if channel:
+            filters.append("EXISTS (SELECT 1 FROM member m WHERE m.actor=r.actor AND m.channel=?)")
+            args.append(channel)
+        with self.db() as db:
+            return list(db.execute("SELECT r.uid, MIN(r.name), MAX(r.games) AS total "
+                                   "FROM role_count r WHERE " + " AND ".join(filters) +
+                                   " GROUP BY r.uid ORDER BY total DESC, r.uid LIMIT 20", args))
