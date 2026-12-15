@@ -392,13 +392,17 @@ class QueryCommands:
         rows = [("对局", f"{record['map']} · {record['hero']} · {record['rank']} · {time_label(record['time'])}")]
         if record["replay"]:
             rows.append(("回放号", record["replay"]))
-        for p in record["players"]:
-            stats = [f"{METRICS[key]} {n}" for key, n in p["stats"].items()]
-            stats.extend(f"{label} {p[key]}" for key, label in (("gold", "星币"), ("level", "等级"))
-                         if p[key] is not None)
-            rows.append((" · ".join(filter(None, (p["name"], p["hero"]))),
-                         " / ".join(stats) or "结算指标未返回"))
+        rows.extend(QueryCommands.player_detail(p) for p in record["players"])
         return rows
+
+    @staticmethod
+    def player_detail(p):
+        stats = [f"{METRICS[key]} {n}" for key, n in p["stats"].items()]
+        stats.extend(f"{label} {p[key]}" for key, label in
+                     (("stars", "星级"), ("gold", "星币"), ("level", "等级"))
+                     if p.get(key) is not None)
+        return (" · ".join(filter(None, (p["name"], p["hero"]))),
+                " / ".join(stats) or "仅有队员信息")
 
     async def history(self, event, args):
         target, page = take_page(args)
@@ -529,21 +533,32 @@ class QueryCommands:
             subtitle = f"UID {uid} · 战绩第 {index} 项"
         if not records:
             raise ApiError("接口未返回可用于评分的玩家数据。")
+        totals = {}
+        if len(records) >= 2:
+            for key in ("totalDamage", "treatmentScore", "killCount", "pveTransferGold"):
+                if all(key in p["stats"] for p in records):
+                    total = sum(p["stats"][key] for p in records)
+                    if total:
+                        totals[key] = total
+
+        if not totals and all(p["score"] is None for p in records):
+            hint = "未返回个人评分，缺少可比较的伤害、治疗、击倒或转账数据。"
+            rows = [("本局暂无评分", hint)]
+            rows.extend(self.player_detail(p) for p in records)
+            return "星趴对局明细", subtitle, rows
+
         rows = []
         for p in records:
+            name, details = self.player_detail(p)
             if p["score"] is not None:
                 value = f"游戏返回评分 {p['score']}"
+            elif totals:
+                share = sum(p["stats"][k] / total for k, total in totals.items()) / len(totals)
+                value = f"贡献评分 {100 * share:.1f} / 100"
+                value += "\n依据：" + "、".join(METRICS[k] for k in totals) + "的队内占比"
             else:
-                metrics = [k for k in ("totalDamage", "treatmentScore", "killCount", "pveTransferGold")
-                           if all(k in other["stats"] for other in records)
-                           and sum(other["stats"][k] for other in records) > 0]
-                if len(records) >= 2 and metrics:
-                    shares = [p["stats"][k] / sum(other["stats"][k] for other in records) for k in metrics]
-                    value = f"贡献评分 {100 * sum(shares) / len(shares):.1f} / 100"
-                    value += "\n依据：" + "、".join(METRICS[k] for k in metrics) + "的队内占比"
-                else:
-                    value = "游戏未返回评分或足够的结算指标"
-            rows.append((p["name"], value))
+                value = "未返回个人评分 · " + details
+            rows.append((name, value))
         return "星趴评分", subtitle, rows
 
     async def login(self, event, args, *, bot=False):

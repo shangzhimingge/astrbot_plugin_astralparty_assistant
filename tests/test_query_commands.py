@@ -330,7 +330,11 @@ def test_diagnostic_pve_levels_take_priority(plugin):
     (4, 1, False, None, "胜利"),
     (4, 1, True, None, "已放弃"),
     (4, 1, False, False, "失败"),
-    (4, 2, False, None, "结算码 2"),
+    (4, 2, False, None, "失败"),
+    (4, 2, False, True, "胜利"),
+    (4, 2, True, None, "已放弃"),
+    (4, 3, False, None, "结算码 3"),
+    (1, 2, False, None, "第 2 名"),
     (1, 1, False, None, "第 1 名"),
 ])
 def test_diagnostic_record_data_array(plugin, mode, rank, gave_up, explicit, expected):
@@ -440,3 +444,26 @@ def test_score_by_index_direct_record(plugin):
     assert "游戏返回评分 0" in result
     q.api.display.assert_not_awaited()
     q.api.record.assert_awaited_once_with(q.bot_id, "1234567", 0)
+
+
+def test_record_without_metrics_shows_details_once(plugin):
+    q = plugin.query
+    q.store.bind("qq:12345678", "1234567")
+    q.api.record = AsyncMock(return_value={"recordData": [
+        {"playerId": str(1234567 + i), "nick": f"队员{i}", "heroId": 122,
+         "lv": i, "playerLevel": 29, "gold": i * 10, "rank": 1, "mapType": 4}
+        for i in range(4)
+    ]})
+    result = send(plugin.player_scores, QQEvent(), "9")
+    assert "星趴对局明细" in result and result.count("本局暂无评分") == 1
+    assert "贡献评分" not in result and "游戏返回评分" not in result
+    assert "星级 0 / 星币 0 / 等级 29" in result and "星级 3 / 星币 30" in result
+    assert result.count("梅加斯") == 4
+
+
+def test_legacy_coop_defeat_in_archive(plugin):
+    q = plugin.query
+    row = {"rank": "结算码 2", "outcome_source": "coop_rank", "replay": "123", "time": 100}
+    q.store.match_save("1234567", [row])
+    assert q.store.history("1234567", 1)[1][0]["rank"] == "失败"
+    assert q.store.saved_matches("1234567", [row])["123"]["rank"] == "失败"

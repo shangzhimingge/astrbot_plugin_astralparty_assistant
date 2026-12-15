@@ -109,7 +109,14 @@ class QueryStore:
         with self.db() as db:
             rows = db.execute(f"SELECT replay, record FROM match_record WHERE uid=? AND replay IN ({placeholders})",
                               [uid, *keys])
-            return {key: json.loads(body) for key, body in rows}
+            return {key: self._decode_record(body) for key, body in rows}
+
+    @staticmethod
+    def _decode_record(body):
+        record = json.loads(body)
+        if record.get("rank") == "结算码 2" and record.get("outcome_source") == "coop_rank":
+            record["rank"] = "失败"
+        return record
 
     def match_save(self, uid, records):
         rows = [(uid, r["replay"], r["time"] or int(time.time()), json.dumps(r, ensure_ascii=False))
@@ -127,7 +134,7 @@ class QueryStore:
             rows = db.execute("SELECT record FROM match_record WHERE uid=? "
                               "ORDER BY played_at DESC, replay DESC LIMIT ? OFFSET ?",
                               (uid, limit, (page - 1) * limit))
-            return total, [json.loads(row[0]) for row in rows]
+            return total, [self._decode_record(row[0]) for row in rows]
 
     def active_uids(self, channel, limit=120):
         with self.db() as db:

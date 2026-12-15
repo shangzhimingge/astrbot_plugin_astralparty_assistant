@@ -173,8 +173,9 @@ def record_summary(item, hero_name, map_names=None):
             result, source = "已放弃", "explicit"
         elif rank == 1:
             result, source = "胜利", "coop_rank"
+        elif rank == 2:
+            result, source = "失败", "coop_rank"
         elif rank is not None:
-            # Only rank 1 has been matched to a known win. Preserve other codes.
             result, source = f"结算码 {rank}", "coop_rank"
     map_label = (map_names or {}).get(map_id) or MAP_NAMES.get(map_id, mode or "地图未返回")
     return {
