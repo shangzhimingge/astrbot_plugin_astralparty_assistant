@@ -1009,31 +1009,38 @@ class QueryCommands:
         for page in range(start, start + 12):
             try:
                 data = await self.api.friends(actor, page)
-                friends = first(data, "friends")
+                # FriendListC2S marks the last page even when it still contains friends.
+                end = str(first(data, "isEnd", "is_end")).strip().lower() in ("true", "1")
+                friends = first(data, "friends", default=[] if end else None)
                 if not isinstance(friends, list):
                     raise ApiError("好友接口未返回可识别的列表。")
-            except ApiError:
+            except ApiError as exc:
                 if not rows:
                     raise
-                note = f"部分好友 · 第 {page} 页读取失败"
+                note = f"第 {page} 页：{exc}"
                 break
             before = len(rows)
+            truncated = False
             for item in friends:
                 row = first(item, "playerInfo", "info", default=item)
                 uid = number(first(row, "playerId", "id"))
                 if uid and uid not in seen:
+                    if len(rows) == 120:
+                        truncated = True
+                        break
                     seen.add(uid)
                     rows.append((clean(first(row, "name", "nick"), f"UID {uid}"),
                                  f"UID {uid} · {offline_status(row)}"))
-                    if len(rows) == 120:
-                        break
-            if len(rows) == 120:
-                note = f"第 {page} 页起最多显示 120 人" if args else f"前 120 人 · 续查 /星趴好友 {page}"
+            if truncated:
+                note = "最多显示 120 人" if args else f"前 120 人 · 续查 /星趴好友 {page}"
                 break
             pages = number(first(data, "totalPages", "pageCount"))
             total = number(first(data, "total", "totalCount"))
-            if (args or len(rows) == before or first(data, "hasMore") is False
+            if (args or end or len(rows) == before or first(data, "hasMore") is False
                     or (pages and page >= pages) or (total and len(rows) >= total)):
+                break
+            if len(rows) == 120:
+                note = f"前 120 人 · 续查 /星趴好友 {page + 1}"
                 break
         else:
             note = "前 12 页 · 续查 /星趴好友 13"

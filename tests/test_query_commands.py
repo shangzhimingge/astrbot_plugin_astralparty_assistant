@@ -665,3 +665,51 @@ def test_manual_login_recall_failure_keeps_verified_uid(plugin):
     assert "登录已确认" in send(plugin.user_login, owner, "确认")
     assert query.store.verified_uid("qq:12345678") == "1234567"
     assert owner.bot.call_action.await_args.kwargs == {"message_id": 88}
+
+
+@pytest.mark.parametrize("end", [True, 1, "true"])
+def test_friends_nonempty_last_page_stops_immediately(plugin, end):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    query.api.friends = AsyncMock(return_value={
+        "friends": [{"playerId": 101, "name": "小星"}], "isEnd": end,
+    })
+    assert "小星" in send(plugin.friends, QQEvent())
+    query.api.friends.assert_awaited_once_with("qq:12345678", 1)
+
+
+def test_friends_reads_through_last_page(plugin):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    query.api.friends = AsyncMock(side_effect=[
+        {"friends": [{"playerId": 101}], "isEnd": False},
+        {"friends": [{"playerId": 102}], "isEnd": True},
+    ])
+    result = send(plugin.friends, QQEvent())
+    assert "UID 101" in result and "UID 102" in result
+    assert [call.args[1] for call in query.api.friends.await_args_list] == [1, 2]
+
+
+def test_friends_real_error_keeps_first_page(plugin):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    module = sys.modules[type(query).__module__]
+    query.api.friends = AsyncMock(side_effect=[
+        {"friends": [{"playerId": 101}], "isEnd": False},
+        module.ApiError("游戏接口暂时限流，请稍后重试。", 429),
+    ])
+    result = send(plugin.friends, QQEvent())
+    assert "UID 101" in result and "第 2 页" in result and "限流" in result
+
+
+@pytest.mark.parametrize("count, next_page", [(60, ""), (61, "/星趴好友 2")])
+def test_friends_last_page_at_image_limit(plugin, count, next_page):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    query.api.friends = AsyncMock(side_effect=[
+        {"friends": [{"playerId": i} for i in range(1, 61)], "isEnd": False},
+        {"friends": [{"playerId": i} for i in range(61, 61 + count)], "isEnd": True},
+    ])
+    report = asyncio.run(query.friends(QQEvent(), []))
+    assert len(report.items) == 120
+    assert next_page in report.subtitle if next_page else "续查" not in report.subtitle
