@@ -148,7 +148,7 @@ class AstralAPI:
                     raise
                 if user_id.startswith("bot:"):
                     raise ApiError("查询账号授权异常，请联系管理员检查 API Key 并私聊 /星趴Bot登录。", exc.code) from None
-                raise ApiError("授权失效，请发送 /星趴登录，扫码后发送 /星趴登录 确认。若仍失败，请联系管理员检查 API Key。") from None
+                raise ApiError("授权失效，请发送 /星趴登录，扫码未自动确认时发送 /星趴登录 确认。若仍失败，请联系管理员检查 API Key。", exc.code) from None
             finally:
                 await asyncio.sleep(0.3)
 

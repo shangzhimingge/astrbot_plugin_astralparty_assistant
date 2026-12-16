@@ -127,3 +127,21 @@ def test_scores_use_avatar_report_and_cleanup(plugin, ratings):
     assert send(plugin.player_scores, event, "10001", "9") == ""
     assert sizes == [("PNG", (1080, 808))]
     assert not Path(event.sent[0][1]).exists()
+
+
+def test_group_friends_single_image(plugin):
+    event = QQEvent()
+    sizes = capture(event)
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    rows = [{"playerInfo": {"playerId": i, "nick": f"好友{i}", "isOnline": True}}
+            for i in range(10001, 10024)]
+    query.api.friends = AsyncMock(side_effect=[
+        {"friends": rows[:15]}, {"friends": rows[14:], "hasMore": False},
+    ])
+    assert send(plugin.friends, event) == ""
+    assert [call.args for call in query.api.friends.await_args_list] == [
+        ("qq:12345678", 1), ("qq:12345678", 2)]
+    assert len(sizes) == 1 and sizes[0][1] == (1080, 260 + 12 * 106)
+    assert not Path(event.sent[0][1]).exists()
+    assert "私聊" in send(plugin.watch_players, event, "好友")

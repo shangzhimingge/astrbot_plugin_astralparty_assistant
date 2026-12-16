@@ -1,5 +1,6 @@
 """AstrBot-facing workflows for Astral Party account and match data."""
 import asyncio
+import base64
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import sqlite3
 import time
 from collections import Counter
 from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .astral_api import ApiError, AstralAPI
@@ -29,7 +31,30 @@ SWITCHES = {
     "查公会", "我的公会", "好友", "排行", "总排行", "等车", "视奸", "群视奸", "随机", "队伍", "角色", "地图",
 }
 LOGIN_TIMEOUT = 900
+LOGIN_INTERVAL = 5
 QUEUE_TIMEOUT = 1800
+
+
+@dataclass
+class LoginRequest:
+    group: str
+    expires: float
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    task: asyncio.Task | None = None
+    receipt: tuple | None = None
+    ready: bool = False
+
+    def cancel(self):
+        if self.task and not self.task.done() and self.task is not asyncio.current_task():
+            self.task.cancel()
+
+    async def recall(self):
+        if self.receipt:
+            bot, message_id, routing = self.receipt
+            self.receipt = None
+            with suppress(Exception):
+                await asyncio.wait_for(bot.call_action("delete_msg", message_id=message_id, **routing), 5)
+
 
 HELP = """🌟 星趴详细帮助
 地图与阵容｜/星趴随机 [模式] [组合]
@@ -44,10 +69,10 @@ UID 绑定｜/UID <游戏UID>　/UID 解绑
 对局：/星趴历史战绩 [UID/@] [页 N]
 评分：/星趴评分 查最近结束的一局，自动从回放补齐七项统计，贡献评分按队内占比计算；/星趴评分 1 查战绩图中编号 1（0–9）
 私聊诊断：/星趴评分 诊断 [0–9/实时]
-群聊或私聊：/星趴登录 [确认/退出]　/星趴其他端登录　/星趴场次
+群聊或私聊：/星趴登录 [确认/退出]（扫码自动检测，未响应时手动确认）　/星趴其他端登录　/星趴场次
 私聊：/星趴小镇 [次数]（需确认）
 关注：/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
-社交：/星趴查公会 名称或ID　/星趴我的公会　/星趴好友
+社交：/星趴查公会 名称或ID　/星趴我的公会（私聊）　/星趴好友 [页码]（群聊可用）
 全角色前三：/星趴排行 全角色　/星趴总排行 全角色
 管理：/趴管理 [启用/关闭 指令或全部]
 管理员私聊 /星趴Bot登录 [确认]
@@ -177,13 +202,13 @@ class QueryCommands:
     def login_hint(self, event, actor):
         pending = self.pending.get(("login", actor, actor))
         if pending:
-            return "请扫码授权，再回到发起登录的原会话发送 /星趴登录 确认。"
+            return "请扫码授权，若未自动确认，请在原会话发送 /星趴登录 确认。"
         if self.store.verified_uid(actor):
             return ""
         group_login = (not event.is_private_chat() and self.config.get("group_login", True)
                        and self.enabled(event, "登录"))
         where = "在本群或私聊" if group_login else "私聊"
-        return f"该功能需要登录。请先{where}发送 /星趴登录，扫码后在原会话发送 /星趴登录 确认，再重试。"
+        return f"该功能需要登录。请先{where}发送 /星趴登录，扫码未自动确认时在原会话发送 /星趴登录 确认，再重试。"
 
     async def run(self, event, command, args):
         try:
@@ -218,7 +243,10 @@ class QueryCommands:
     def cleanup_pending(self):
         now = time.monotonic()
         for key, value in list(self.pending.items()):
-            if (value[-1] if isinstance(value, tuple) else value) < now:
+            if isinstance(value, LoginRequest):
+                if value.expires <= now:
+                    self.cancel_login(key)
+            elif (value[-1] if isinstance(value, tuple) else value) < now:
                 self.pending.pop(key)
 
     async def card(self, event, title, subtitle, rows, report=None):
@@ -243,7 +271,9 @@ class QueryCommands:
     async def uid(self, event, args):
         actor, channel = self.actor(event), channel_of(event)
         if args == ["解绑"]:
-            self.pending.pop(("login", actor, actor), None)
+            request = self.cancel_login(("login", actor, actor))
+            if request:
+                await request.recall()
             self.store.unlink(actor)
             return "已解除机器人中的 UID 绑定、个人登录关联和排行记录。"
         if not args:
@@ -660,58 +690,168 @@ class QueryCommands:
         user_id = self.bot_id if bot else actor
         key = ("login", actor, user_id)
         if args == ["退出"] and not bot:
-            self.pending.pop(key, None)
+            request = self.cancel_login(key)
+            if request:
+                await request.recall()
             self.pending.pop(("town", actor), None)
             self.store.forget_login(actor)
             return "已解除本机器人中的登录关联。游戏服务的授权请到其登录页管理。"
         if args == ["确认"]:
             request = self.pending.get(key)
-            if not request or request[0] != group or request[-1] <= time.monotonic():
+            if not request or not request.ready or request.group != group or request.expires <= time.monotonic():
                 return "请先获取登录二维码，完成授权后由本人在原会话发送确认。"
-            uid, name, profile = account_profile(await self.api.login(user_id))
-            if self.pending.get(key) != request or request[-1] <= time.monotonic():
-                return "本次请求已变更，请重新发起登录。"
-            self.pending.pop(key, None)
-            bound = self.store.uid(actor)
-            if group and bound and bound != uid:
-                self.store.forget_login(actor)
-                return "扫码账号与已绑定的 UID 不一致，未更改绑定。请私聊 /星趴登录 核对账号。"
-            self.store.verify(user_id, uid)
-            if group:
-                self.store.touch(actor, group)
-            if not bot:
-                try:
-                    self.save_counts(user_id, uid, name, profile)
-                except ApiError:
-                    return f"登录已确认 · {name}（UID {uid}）。角色场次暂不可识别。"
-            return f"登录已确认 · {name}（UID {uid}）。"
+            return await self.confirm_login(key, request, bot=bot)
         if args:
             raise ValueError("用法：先获取登录二维码，再发送同一命令加 确认。")
-        url = await self.api.login_url(user_id)
         self.pending.pop(("town", actor), None)
-        self.pending[key] = (group, time.monotonic() + LOGIN_TIMEOUT)
+        previous = self.cancel_login(key)
+        request = LoginRequest(group, time.monotonic() + LOGIN_TIMEOUT)
+        self.pending[key] = request
+        if previous:
+            await previous.recall()
+        if self.pending.get(key) is not request:
+            return "本次请求已变更，请重新发起登录。"
+        try:
+            url = await self.api.login_url(user_id)
+        except ApiError:
+            if self.pending.get(key) is request:
+                self.cancel_login(key)
+            raise
+        if self.pending.get(key) is not request:
+            return "本次请求已变更，请重新发起登录。"
+        # The service only identifies the actor, not the QR. Never accept a pre-existing session.
+        auto = False
+        if not bot:
+            try:
+                await self.api.login(user_id)
+            except ApiError as exc:
+                auto = str(exc.code) == "404"
+        if self.pending.get(key) is not request:
+            return "本次请求已变更，请重新发起登录。"
         command = "/星趴Bot登录" if bot else "/星趴登录"
-        hint = (f"请扫码或复制下方链接到浏览器授权。完成后发送 {command} 确认。"
-                "\n请在 15 分钟内确认，勿转发链接或二维码。登录可能使当前游戏客户端下线。")
+        hint = ("请扫码授权，成功后自动确认。若未收到回复，请在原会话发送 /星趴登录 确认。"
+                if auto else f"请扫码授权，完成后发送 {command} 确认。")
+        hint += "\n请在 15 分钟内完成，勿转发二维码或链接。登录可能使当前游戏客户端下线。"
         if channel:
             hint += f"\n请选择 {channel}，渠道可用性以登录页为准。"
         owner = clean(event.get_sender_name(), "发起人", max_len=32) if group else ""
         if group:
             hint = f"@{owner} 仅限发起人本人授权，其他群友请勿代扫。\n" + hint
-        sent = await self.send_qr(event, url, owner, command)
+        sent = await self.send_qr(event, url, owner, command, request, auto)
+        if self.pending.get(key) is not request:
+            await request.recall()
+            return "本次请求已变更，请重新发起登录。"
+        if not sent and group:
+            self.cancel_login(key)
+            return "二维码发送失败，请私聊发送 /星趴登录 重试。"
+        request.ready = True
+        if auto:
+            request.task = asyncio.create_task(self.wait_login(event, key, request))
         if not sent:
-            hint = hint.replace("请扫码或复制", "请复制")
-        return f"{hint}\n{url}"
+            hint = hint.replace("请扫码授权", "请打开链接授权") + "\n" + url
+        return hint
+
+    def cancel_login(self, key):
+        request = self.pending.pop(key, None)
+        if request:
+            request.cancel()
+        return request
+
+    async def clear_pending(self):
+        tasks = []
+        for request in self.pending.values():
+            if isinstance(request, LoginRequest) and request.task and not request.task.done():
+                request.cancel()
+                tasks.append(request.task)
+        self.pending.clear()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def wait_login(self, event, key, request):
+        delay = LOGIN_INTERVAL
+        while self.pending.get(key) is request:
+            await asyncio.sleep(min(delay, max(0, request.expires - time.monotonic())))
+            if self.pending.get(key) is not request:
+                return
+            if request.expires <= time.monotonic():
+                self.cancel_login(key)
+                await request.recall()
+                return
+            try:
+                if not self.enabled(event, "登录") or (request.group and not self.config.get("group_login", True)):
+                    self.cancel_login(key)
+                    await request.recall()
+                    return
+                message = await self.confirm_login(key, request, automatic=True)
+                if not message:
+                    return
+            except ApiError as exc:
+                if str(exc.code) == "404":
+                    delay = min(30, delay * 1.5)
+                    continue
+                message = "自动确认暂停，请扫码后在原会话发送 /星趴登录 确认。"
+            except (ValueError, OSError, sqlite3.Error):
+                message = "自动确认失败，请在原会话发送 /星趴登录 确认。"
+            with suppress(Exception):
+                await event.send(event.plain_result(message))
+            return
+
+    async def confirm_login(self, key, request, *, bot=False, automatic=False):
+        _, actor, user_id = key
+        stale = "" if automatic else "本次请求已变更，请重新发起登录。"
+        async with request.lock:
+            if self.pending.get(key) is not request or request.expires <= time.monotonic():
+                return stale
+            uid, name, profile = account_profile(await self.api.login(user_id))
+            if self.pending.get(key) is not request or request.expires <= time.monotonic():
+                return stale
+            if request.group and not self.config.get("group_login", True):
+                self.cancel_login(key)
+                await request.recall()
+                return "群聊登录已关闭，请私聊发送 /星趴登录。"
+            bound = self.store.uid(actor)
+            if request.group and bound and bound != uid:
+                self.store.forget_login(actor)
+                message = "扫码账号与已绑定的 UID 不一致，未更改绑定。请私聊 /星趴登录 核对账号。"
+            else:
+                self.store.verify(user_id, uid)
+                if request.group:
+                    self.store.touch(actor, request.group)
+                message = f"登录已确认 · {name}（UID {uid}）。"
+                if not bot:
+                    try:
+                        self.save_counts(user_id, uid, name, profile)
+                    except ApiError:
+                        message += "角色场次暂不可识别。"
+            self.cancel_login(key)
+            await request.recall()
+            return message
 
     async def bot_login(self, event, args):
         return await self.login(event, args, bot=True)
 
-    async def send_qr(self, event, url, owner, command):
+    async def send_qr(self, event, url, owner, command, request, auto):
         path = None
         try:
             path = await asyncio.to_thread(render_login, url, owner, command, self.data_dir / "renders",
-                                           self.config.get("font_path", ""))
-            await event.send(event.image_result(path))
+                                           self.config.get("font_path", ""), auto)
+            # AstrBot's OneBot event.send discards the send receipt. Only recall our own image.
+            bot = getattr(event, "bot", None)
+            if event.get_platform_name() == "aiocqhttp" and hasattr(bot, "call_action"):
+                raw = event.message_obj.raw_message
+                routing = {"self_id": raw["self_id"]} if isinstance(raw, dict) and raw.get("self_id") else {}
+                target = ({"group_id": int(event.get_group_id())} if request.group
+                          else {"user_id": int(event.get_sender_id())})
+                image = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+                result = await bot.call_action("send_group_msg" if request.group else "send_private_msg",
+                                               message=[{"type": "image", "data": {"file": "base64://" + image}}],
+                                               **target, **routing)
+                if isinstance(result, dict):
+                    receipt = result.get("data") or result
+                    if isinstance(receipt, dict) and receipt.get("message_id") is not None:
+                        request.receipt = (bot, receipt["message_id"], routing)
+            else:
+                await event.send(event.image_result(path))
             return True
         except Exception:
             return False
@@ -858,9 +998,48 @@ class QueryCommands:
             ("暂无成员", "没有符合条件的 UID，或已翻到最后一页。")]
 
     async def friends(self, event, args):
-        if args and not number(args[0]):
+        if len(args) > 1:
             raise ValueError("用法：/星趴好友 [页码]")
-        return await self.watch(event, ["好友", *(["页", args[0]] if args else [])])
+        actor = self.actor(event)
+        if not self.store.verified_uid(actor):
+            raise ValueError("请先发送 /星趴登录。")
+        _, start = take_page(["页", *args] if args else [])
+        rows, seen = [], set()
+        note = f"第 {start} 页" if args else "合并列表"
+        for page in range(start, start + 12):
+            try:
+                data = await self.api.friends(actor, page)
+                friends = first(data, "friends")
+                if not isinstance(friends, list):
+                    raise ApiError("好友接口未返回可识别的列表。")
+            except ApiError:
+                if not rows:
+                    raise
+                note = f"部分好友 · 第 {page} 页读取失败"
+                break
+            before = len(rows)
+            for item in friends:
+                row = first(item, "playerInfo", "info", default=item)
+                uid = number(first(row, "playerId", "id"))
+                if uid and uid not in seen:
+                    seen.add(uid)
+                    rows.append((clean(first(row, "name", "nick"), f"UID {uid}"),
+                                 f"UID {uid} · {offline_status(row)}"))
+                    if len(rows) == 120:
+                        break
+            if len(rows) == 120:
+                note = f"第 {page} 页起最多显示 120 人" if args else f"前 120 人 · 续查 /星趴好友 {page}"
+                break
+            pages = number(first(data, "totalPages", "pageCount"))
+            total = number(first(data, "total", "totalCount"))
+            if (args or len(rows) == before or first(data, "hasMore") is False
+                    or (pages and page >= pages) or (total and len(rows) >= total)):
+                break
+        else:
+            note = "前 12 页 · 续查 /星趴好友 13"
+        if not rows:
+            return "暂无好友" if not args else f"第 {start} 页暂无好友"
+        return Report("friends", "星趴好友状态", f"{note} · {len(rows)} 人", rows, rows)
 
     @staticmethod
     def guild_rows(data):
@@ -916,18 +1095,7 @@ class QueryCommands:
                 raise ValueError("请先私聊 /星趴登录 并完成确认。")
             if not self.enabled(event, "好友"):
                 raise ValueError("该功能已在本群关闭。")
-            data = await self.api.friends(actor, page)
-            friends = first(data, "friends")
-            if not isinstance(friends, list):
-                raise ApiError("好友接口未返回可识别的列表。")
-            rows = []
-            for item in friends[:120]:
-                row = first(item, "playerInfo", "info", default=item)
-                uid = number(first(row, "playerId", "id"))
-                if uid:
-                    rows.append((clean(first(row, "name", "nick"), f"UID {uid}"),
-                                 f"UID {uid} · {offline_status(row)}"))
-            return "星趴好友状态", f"好友接口第 {page} 页", rows or [("暂无好友", "没有状态可显示。")]
+            return await self.friends(event, [str(page)] if args[1:] else [])
         if len(rest) > 1:
             raise ValueError("用法：/星趴视奸 [UID/-UID/好友] [页 N]")
         change = None
@@ -1007,6 +1175,7 @@ class QueryCommands:
 
     async def close(self):
         await self.stop_archive()
+        await self.clear_pending()
         await self.api.close()
 
 

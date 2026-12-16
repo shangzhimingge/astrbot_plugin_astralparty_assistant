@@ -78,7 +78,7 @@ class MyPlugin(Star):
             self._catalog_settings_changed.set()
         credentials_changed = changes.keys() & {"api_base_url", "api_key"}
         if credentials_changed:
-            self.query.pending.clear()
+            await self.query.clear_pending()
             self.query.api.retry_at = 0.0
             self.query.assets_until = 0.0
         if credentials_changed or "auto_archive_matches" in changes:
@@ -181,7 +181,7 @@ class MyPlugin(Star):
 
     @filter.command("星趴好友", alias={"趴好友"})
     async def friends(self, event: AstrMessageEvent, page: str = ""):
-        """私聊查询好友状态。"""
+        """群聊或私聊查询本人好友状态，默认合并为一张图。"""
         async for reply in self.query.run(event, "好友", [page] if page else []):
             yield reply
 
@@ -229,7 +229,7 @@ class MyPlugin(Star):
 
     @filter.command("星趴登录", alias={'星趴其他端登录', '趴登录', '趴其他端登录'})
     async def user_login(self, event: AstrMessageEvent, first: str = ""):
-        """在群聊或私聊授权个人账号，在原会话确认。"""
+        """在群聊或私聊授权个人账号，扫码自动检测，支持原会话手动确认。"""
         async for result in self.query.run(event, "登录", [v for v in [first] if v]):
             yield result
 

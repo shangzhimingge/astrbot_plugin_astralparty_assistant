@@ -1,5 +1,6 @@
 """Exercise command entry points with documented response envelopes."""
 import asyncio
+import sys
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -232,7 +233,10 @@ def test_group_login_limited_to_same_sender_and_group(plugin):
     assert "原会话" in send(plugin.player_fights, owner)
     for other in [QQEvent(sender="98765432"), QQEvent(group="other"), QQEvent(group="")]:
         assert "原会话" in send(plugin.user_login, other, "确认")
-    api.login.assert_not_awaited()
+    # An existing session before the QR is sent must not be accepted automatically.
+    api.login.assert_awaited_once_with("qq:12345678")
+    assert not plugin.query.store.verified_uid("qq:12345678")
+    api.login.reset_mock()
     assert "登录已确认" in send(plugin.user_login, owner, "确认")
     api.login.assert_awaited_once_with("qq:12345678")
     assert "12 场" in send(plugin.player_fights, owner)
@@ -600,3 +604,64 @@ def test_live_score_diagnostic_counts_zero_and_omits_values(plugin):
     assert "个人评分 1/2" in result and "死亡 1/2" in result and "输出 1/2" in result
     assert "players[].hero.cond.totalDamage:int" in result
     assert all(value not in result for value in ("私密昵称", "91234", "7.65", "其他队员"))
+
+
+@pytest.mark.parametrize("group", ["12345", ""])
+def test_auto_login_recalls_only_own_qr(plugin, monkeypatch, group):
+    query = plugin.query
+    module = sys.modules[type(query).__module__]
+    monkeypatch.setattr(module, "LOGIN_INTERVAL", 0.001)
+    owner = QQEvent(group=group)
+    owner.bot = SimpleNamespace(call_action=AsyncMock(return_value={"message_id": 42}))
+    query.api.login_url = AsyncMock(return_value="https://example.invalid/?token=private")
+    query.api.login = AsyncMock(side_effect=[
+        module.ApiError("missing", 404), module.ApiError("missing", "404"),
+        {"account": {"playerId": 1234567, "nick": "玩家"}, "player": {}},
+    ])
+
+    async def run():
+        hint = await query.login(owner, [])
+        assert "自动确认" in hint and "token" not in hint
+        request = next(iter(query.pending.values()))
+        await asyncio.wait_for(request.task, 2)
+        assert not query.pending
+
+    asyncio.run(run())
+    assert query.store.verified_uid("qq:12345678") == "1234567"
+    assert len(owner.sent) == 1 and "登录已确认" in owner.sent[0][1]
+    sent, recalled = owner.bot.call_action.await_args_list
+    assert sent.args == ("send_group_msg" if group else "send_private_msg",)
+    assert sent.kwargs["group_id" if group else "user_id"] == int(group or owner.sender)
+    assert recalled.args == ("delete_msg",) and recalled.kwargs == {"message_id": 42}
+
+
+def test_login_cancel_stops_polling(plugin):
+    query = plugin.query
+    module = sys.modules[type(query).__module__]
+    owner = QQEvent()
+    query.api.login_url = AsyncMock(return_value="https://example.invalid/login")
+    query.api.login = AsyncMock(side_effect=module.ApiError("missing", 404))
+
+    async def run():
+        await query.login(owner, [])
+        task = next(iter(query.pending.values())).task
+        await query.login(owner, ["退出"])
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled() and not query.pending
+
+    asyncio.run(run())
+    query.api.login.assert_awaited_once()
+
+
+def test_manual_login_recall_failure_keeps_verified_uid(plugin):
+    query = plugin.query
+    owner = QQEvent(group="12345")
+    owner.bot = SimpleNamespace(call_action=AsyncMock(side_effect=[
+        {"data": {"message_id": 88}}, RuntimeError("recall unavailable"),
+    ]))
+    query.api.login_url = AsyncMock(return_value="https://example.invalid/?token=private")
+    query.api.login = AsyncMock(return_value={"account": {"playerId": 1234567}, "player": {}})
+    assert "完成后发送" in send(plugin.user_login, owner)
+    assert "登录已确认" in send(plugin.user_login, owner, "确认")
+    assert query.store.verified_uid("qq:12345678") == "1234567"
+    assert owner.bot.call_action.await_args.kwargs == {"message_id": 88}

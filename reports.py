@@ -34,9 +34,9 @@ QUICK = [
         ("/星趴评分 1", "查战绩图中编号 1（0–9）"),
         ("/星趴手牌", "查看进行中的合作对局")]),
     ("群聊或私聊", "个人登录", [
-        ("/星趴登录", "扫码后发送 /星趴登录 确认"),
+        ("/星趴登录", "扫码自动确认，未响应加“确认”"),
         ("/星趴场次", "查看角色使用次数"),
-        ("/星趴好友  ·  /星趴我的公会", "私聊查看好友与公会"),
+        ("/星趴好友  ·  /星趴我的公会", "好友可在群内查，公会限私聊"),
         ("/星趴小镇 3", "私聊确认后执行三次")]),
     ("群内互动", "排行与关注", [
         ("/星趴排行  ·  /星趴总排行", "群榜与本机器人总榜"),
@@ -61,11 +61,11 @@ DETAIL = [
         ("贡献评分 · 按队内占比计算", "输出、治疗、击杀、转账"),
         ("/星趴评分 诊断 [0–9/实时]", "私聊检查统计与回放状态")]),
     ("03", "个人账号 · 登录后使用", [
-        ("/星趴登录 [确认/退出]", "群聊或私聊，原会话确认"),
+        ("/星趴登录 [确认/退出]", "扫码自动确认，可在原会话手动确认"),
         ("/星趴其他端登录 [渠道]", "以授权页实际选项为准"),
         ("/星趴场次", "更新场次和排行榜"),
         ("/星趴小镇 [1–10/确认]", "私聊，默认十次，需确认"),
-        ("/星趴好友 [页码]  ·  /星趴我的公会", "登录后私聊查询")]),
+        ("/星趴好友 [页码]  ·  /星趴我的公会", "好友群聊可查，公会限私聊")]),
     ("04", "社交与排行", [
         ("/星趴查公会 名称或ID", "搜索公会或按 ID 查询"),
         ("/趴等车 [加入/退出/列表]", "等待半小时后失效"),
@@ -243,15 +243,29 @@ def draw_scores(font, report):
     return page
 
 
+def draw_friends(font, report):
+    columns = 2 if len(report.items) > 8 else 1
+    width = 502 if columns == 2 else 664
+    page = Canvas(font, 56 + columns * width + (columns - 1) * 20,
+                  260 + ceil(len(report.items) / columns) * 106, report.title, report.subtitle)
+    for i, (name, status) in enumerate(report.items):
+        x, y = 28 + (i % columns) * (width + 20), 202 + (i // columns) * 106
+        page.box(x, y, width, 94)
+        page.text(x + 22, y + 46, f"{i + 1:02}", 24, ROSE, 59, "lm", True)
+        page.text(x + 88, y + 28, name, 27, INK, width - 108, "lm", True)
+        page.text(x + 88, y + 66, status, 22, GRAY, width - 108, "lm")
+    return page
+
+
 def render_report(report, folder, font_path=""):
-    if len(report.items) > 100:
+    if len(report.items) > (120 if report.kind == "friends" else 100):
         raise ValueError("内容较多，改用分段文字。")
     painter = {"guide":draw_guide,"counts":draw_counts,"matches":draw_matches,"ranks":draw_ranks,
-               "scores":draw_scores}
+               "friends":draw_friends,"scores":draw_scores}
     return painter[report.kind](find_font(font_path),report).export(Path(folder))
 
 
-def render_login(url, owner, command, folder, font_path=""):
+def render_login(url, owner, command, folder, font_path="", auto=False):
     """Keep the QR's integer module grid and quiet zone intact."""
     import qrcode
     code = qrcode.QRCode(box_size=1, border=4)
@@ -262,12 +276,12 @@ def render_login(url, owner, command, folder, font_path=""):
     try:
         font = find_font(font_path)
     except OSError:
-        if owner:
-            raise
+        # The accompanying message still identifies the requester and warns against sharing.
         return export_png(qr, folder)
     page = Canvas(font, 800, 956, "星趴登录", f"仅限 {owner} 本人扫码，其他群友请勿代扫" if owner else "请使用本人账号扫码授权，勿转发二维码")
     page.box(28, 200, 744, 686)
     page.image.paste(qr, ((800-qr.width)//2, 478-qr.height//2))
-    page.text(400, 784, f"授权后发送  {command} 确认", 31, ROSE, 686, "mm", True)
+    action = "扫码后自动检测 · 未响应请手动确认" if auto else f"授权后发送  {command} 确认"
+    page.text(400, 784, action, 31, ROSE, 686, "mm", True)
     page.text(400, 840, "请在原会话内确认 · 登录可能使游戏客户端下线", 24, GRAY, 684, "mm")
     return page.export(folder)
