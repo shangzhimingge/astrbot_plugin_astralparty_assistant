@@ -19,7 +19,7 @@ from .query_models import (METRICS, account_profile, clean, contribution_scores,
                            has_pve_potential, merge_match, number, offline_status, player_display,
                            player_info, player_rows,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
-                           room_players, score_diagnostic, time_label)
+                           room_players, score_diagnostic, friend_diagnostic, time_label)
 from .query_store import QueryStore
 from .replay import ReplayClient, ReplayError
 
@@ -68,7 +68,7 @@ UID 绑定｜/UID <游戏UID>　/UID 解绑
 资料：/uid?<游戏UID> 仅查　/星趴数据 [UID/@]
 对局：/星趴历史战绩 [UID/@] [页 N]
 评分：/星趴评分 查最近结束的一局，自动从回放补齐七项统计，贡献评分按队内占比计算；/星趴评分 1 查战绩图中编号 1（0–9）
-私聊诊断：/星趴评分 诊断 [0–9/实时]
+私聊诊断：/星趴评分 诊断 [0–9/实时]　/星趴好友 诊断
 群聊或私聊：/星趴登录 [确认/退出]（扫码自动检测，未响应时手动确认）　/星趴其他端登录　/星趴场次
 私聊：/星趴小镇 [次数]（需确认）
 关注：/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
@@ -999,10 +999,13 @@ class QueryCommands:
 
     async def friends(self, event, args):
         if len(args) > 1:
-            raise ValueError("用法：/星趴好友 [页码]")
+            raise ValueError("用法：/星趴好友 [页码/诊断]")
         actor = self.actor(event)
         if not self.store.verified_uid(actor):
             raise ValueError("请先发送 /星趴登录。")
+        if args == ["诊断"]:
+            require_private(event)
+            return friend_diagnostic(await self.api.friends(actor, 1))
         _, start = take_page(["页", *args] if args else [])
         rows, seen = [], set()
         note = f"第 {start} 页" if args else "合并列表"

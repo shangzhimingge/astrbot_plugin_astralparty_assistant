@@ -47,6 +47,71 @@ def contribution_scores(players):
     return scores, [METRICS[key] for key in totals]
 
 
+# API maps may use player identifiers as keys. Only expose known schema words.
+_FRIEND_FIELDS = set("""
+    friends friendList isEnd page pageCount totalPages total totalCount hasMore
+    playerInfo info baseInfo player friend friendInfo profile status state
+    playerId uid id name nick nickname lv level roomId playerCount isOnline
+    isBusy isOffline online offline headIcon icon avatar background serverId
+    loginInfo onlineInfo offlineInfo timeInfo timestamps timestamp seconds nanos time data
+""".lower().split())
+_FRIEND_TIME = re.compile(
+    r"(?:last|latest|recent|prev|previous|最后|上次)?"
+    r"(?:logon|login|signin|online|logout|logoff|offline|leave|disconnect|"
+    r"active|activity|seen|access|enter|exit|onlinestate|onlinestatus|上线|下线|离线|登录)"
+    r"(?:at|time|date|timestamp|ts|stamp|seconds|duration|时间)?(?:ms|sec)?"
+)
+
+
+def friend_diagnostic(data):
+    """Summarize one page without copying values or arbitrary dictionary keys."""
+    fields, candidates = set(), set()
+    remaining = 4096
+    truncated = False
+
+    def visit(value, path, depth, candidate=False):
+        nonlocal remaining, truncated
+        remaining -= 1
+        if depth > 8:
+            truncated = True
+            return
+        if path:
+            label = f"{path}: {type(value).__name__}"
+            (candidates if candidate else fields).add(label)
+        if not isinstance(value, (dict, list)):
+            return
+        entries = value.items() if isinstance(value, dict) else enumerate(value)
+        for key, child in entries:
+            if remaining <= 0:
+                truncated = True
+                return
+            if isinstance(value, list):
+                visit(child, path + "[]", depth + 1)
+                continue
+            word = key.replace("_", "").lower() if isinstance(key, str) and len(key) <= 48 else ""
+            known_time = bool(_FRIEND_TIME.fullmatch(word))
+            time_key = known_time and word not in ("online", "offline") and not isinstance(child, bool)
+            segment = key if known_time or word in _FRIEND_FIELDS else "*"
+            visit(child, f"{path}.{segment}" if path else segment, depth + 1, time_key)
+
+    visit(data, "", 0)
+    lines = ["星趴好友诊断 · 第 1 页（仅字段和类型）"]
+    if candidates:
+        lines.append("疑似上线/离线字段（含义待核实）：")
+    elif not first(data, "friends"):
+        lines.append("本页没有可检查的好友记录。")
+    else:
+        lines.append("本页未识别到上线或离线时间字段。")
+    for line in [*sorted(candidates), "其他结构（* 表示隐藏字段名）：", *sorted(fields)]:
+        if sum(map(len, lines)) + len(lines) + len(line) > 1120:
+            truncated = True
+            break
+        lines.append(line)
+    if truncated:
+        lines.append("仅检查或展示部分结构。")
+    return "\n".join(lines)
+
+
 def score_diagnostic(raw, players):
     """Describe coverage without logging values, arbitrary keys or player identifiers."""
     allowed = {*METRICS, *SNAKE_KEYS.values(), *RATING_KEYS, "transferGold",

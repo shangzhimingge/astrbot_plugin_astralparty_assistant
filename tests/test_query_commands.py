@@ -713,3 +713,43 @@ def test_friends_last_page_at_image_limit(plugin, count, next_page):
     report = asyncio.run(query.friends(QQEvent(), []))
     assert len(report.items) == 120
     assert next_page in report.subtitle if next_page else "续查" not in report.subtitle
+
+
+def test_friend_diagnostic_private_redacted(plugin):
+    query = plugin.query
+    owner = QQEvent(group="")
+    query.api.friends = AsyncMock(return_value={
+        "friends": [
+            {"playerInfo": {"playerId": 778899, "nick": "示例昵称", "isOnline": True}},
+            {"playerInfo": {"lastLoginTime": 1799999999, "isOnline": False},
+             "token": "sensitive", "998877": {"last_offline_at": "secret-date"},
+             "PrivateNickname": "private", "loginToken": "hidden"},
+        ], "isEnd": False,
+    })
+    assert "登录" in send(plugin.friends, owner, "诊断")
+    query.store.verify("qq:12345678", "1234567")
+    assert "私聊" in send(plugin.friends, QQEvent(), "诊断")
+    query.api.friends.assert_not_awaited()
+    result = send(plugin.friends, owner, "诊断")
+    query.api.friends.assert_awaited_once_with("qq:12345678", 1)
+    assert "friends[].playerInfo.lastLoginTime: int" in result
+    assert "friends[].*.last_offline_at: str" in result
+    assert result.count("friends[].playerInfo.isOnline: bool") == 1
+    for value in ("示例昵称", "778899", "998877", "1799999999", "sensitive", "token",
+                  "secret-date", "private", "PrivateNickname", "loginToken", "hidden", "True", "False"):
+        assert value not in result
+
+
+def test_friend_diagnostic_empty_and_status_only(plugin):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    query.api.friends = AsyncMock(side_effect=[
+        {"friends": []}, {"friends": [{"isOnline": False, "offline": True}]},
+        {"friends": [{"lastOnlineTime": None}] + [{}] * 5000},
+    ])
+    owner = QQEvent(group="")
+    assert "没有可检查" in send(plugin.friends, owner, "诊断")
+    assert "未识别" in send(plugin.friends, owner, "诊断")
+    result = send(plugin.friends, owner, "诊断")
+    assert "lastOnlineTime: NoneType" in result and "部分结构" in result
+    assert len(result) < 1200
