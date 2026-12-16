@@ -49,8 +49,6 @@
 
 手动部署时，将含 `metadata.yaml` 的完整目录放到 `data/plugins/astrbot_plugin_astralparty_assistant/`，安装 [requirements.txt](requirements.txt) 中的依赖后重载。通过 AstrBot 安装时会自动处理依赖。
 
-从 v1.5.0 或更早版本升级？请先阅读[旧版助手迁移](#旧版助手迁移)。
-
 ## 配置查询账号
 
 ### 管理员设置
@@ -64,9 +62,8 @@
 <details>
 <summary><strong>服务地址、密钥与会话设置</strong></summary>
 
-- **服务地址默认留空，旧版升级后也需手动填写。** 使用 HTTPS 根地址，可带路径前缀，不带查询参数、账号或片段。仅 localhost、127.0.0.1 和 [::1] 可用 HTTP。清空地址后停止游戏查询、登录和自动归档，随机抽取与等车照常可用。
+- **从 v1.10.0 起，服务地址默认留空，旧版升级后也需手动填写。** 使用 HTTPS 根地址，可带路径前缀，不带查询参数、账号或片段。仅 localhost、127.0.0.1 和 [::1] 可用 HTTP。清空地址后停止游戏查询、登录和自动归档，随机抽取与等车照常可用。
 - API Key 默认留空。星趴设置页只显示是否已配置，密钥框留空保留原值。更换地址前请核对服务归属，必要时同时替换 Key；更换后请重新获取登录二维码。
-- 预配置安装包仅供私有部署，首次加载时填入 Key，已有 Key 会保留。
 - 插件在本地生成并持久保存随机 Bot 会话 ID。沿用已授权的 ID 时，可设置 `ASTRAL_PARTY_BOT_ID`，格式为 `bot:<随机字符串>`。
 - OneBot 使用 QQ 号标识用户，QQ 官机使用 AppID 与 AstrBot 收到的 OpenID。
 
@@ -175,20 +172,6 @@ AstrBot 4.30+ 支持独立的「星趴设置」页。它与插件配置面板读
 | `qq_official_app_id` | 空 | QQ 官机的 AppID，OneBot 可留空 |
 | `qq_help_buttons` | `false` | QQ 官机具备权限时，发送可预填指令的帮助按钮 |
 | `auto_archive_matches` | `false` | 每小时低频归档一批已绑定 UID 的近期对局 |
-
-## 旧版助手迁移
-
-<details>
-<summary><strong>仅适用于 v1.5.0 及更早的助手版本</strong></summary>
-
-仅从 v1.5.0 或更早的**助手**升级时执行。v1.6.0 起已使用新目录，直接升级即可。全新安装或仅用过原随机插件时跳过。助手不会自动读取原插件目录。
-
-1. 停止 AstrBot，备份旧版助手的插件、配置和数据。若新目录已有数据，先单独备份，避免覆盖。
-2. 将 `data/plugin_data/astrbot_plugin_astralparty/` 中属于旧版助手的 `player_data.sqlite3` 及同名附属文件复制到 `data/plugin_data/astrbot_plugin_astralparty_assistant/`，以保留绑定、历史、排行和群开关。图鉴和头像缓存可重新生成。
-3. 若旧助手目录名为 `astrbot_plugin_astralparty`，将其 `data/config/astrbot_plugin_astralparty_config.json` 复制为同目录下的 `astrbot_plugin_astralparty_assistant_config.json`。已使用新目录名的助手沿用现有配置。
-4. 将旧版助手移出插件目录，安装新版并启动，检查设置、`/UID`、`/星趴历史战绩` 和 `/星趴随机`。确认迁移成功后再处理备份。
-
-</details>
 
 ## 图鉴同步与更新
 
