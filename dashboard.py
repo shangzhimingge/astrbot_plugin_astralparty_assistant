@@ -78,13 +78,15 @@ class Dashboard:
                 if self.ticket and self.ticket[:2] == (user, payload.get("ticket")):
                     self.ticket = None
                 return {}
+            if not api.base_url:
+                raise ValueError("请先保存星趴数据服务地址。")
             if not api.api_key:
                 raise ValueError("请先保存 API Key。")
             if action == "start":
                 self.ticket = None
-                key = api.api_key
+                settings = (api.base_url, api.api_key)
                 qr = await asyncio.to_thread(make_qr, await api.login_url(bot))
-                if key != api.api_key:
+                if settings != (api.base_url, api.api_key):
                     raise ValueError("配置已更新，请重新获取二维码。")
                 code = secrets.token_urlsafe(24)
                 self.ticket = (user, code, bot, time.monotonic() + LOGIN_TIMEOUT)

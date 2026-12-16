@@ -8,7 +8,6 @@ from weakref import WeakValueDictionary
 
 import aiohttp
 
-BASE_URL = "https://api-astral-party.seewhyran.top"
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 ERRORS = {
     400: "游戏接口拒绝了请求参数。",
@@ -25,6 +24,26 @@ class ApiError(ValueError):
     def __init__(self, message, code=None):
         super().__init__(message)
         self.code = code
+
+
+def normalize_base_url(value):
+    if not isinstance(value, str):
+        raise ApiError("服务地址必须是文本。")
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        valid = (parsed.scheme == "https" or (local and parsed.scheme == "http"))
+        if (not valid or not parsed.hostname or parsed.port == 0 or parsed.netloc.endswith(":")
+                or parsed.username is not None or len(value) > 2048
+                or re.search(r"[\s\\?#\x00-\x1f\x7f]", value) or "%" in parsed.netloc
+                or any(part in (".", "..") for part in parsed.path.split("/"))):
+            raise ValueError
+    except ValueError:
+        raise ApiError("请填写有效的 HTTPS 服务地址，不含账号、查询参数或片段。本机可用 HTTP。") from None
+    return parsed.geturl().rstrip("/")
 
 
 def normalize_api_key(value):
@@ -55,21 +74,35 @@ class AstralAPI:
         except ValueError:
             return ""
 
+    @property
+    def base_url(self):
+        return normalize_base_url(self.config.get("api_base_url", ""))
+
+    @property
+    def configured(self):
+        try:
+            return bool(self.base_url and self.api_key)
+        except ApiError:
+            return False
+
     async def request(self, path, *, body=None, query=None, timeout=20):
         loop = asyncio.get_running_loop()
         async with self.slots:
+            base_url = self.base_url
+            if not base_url:
+                raise ApiError("未配置星趴数据服务地址。请管理员在星趴设置中填写服务地址和 API Key。")
             key = self.api_key
             if not key:
                 raise ApiError("未配置星趴查询服务。请在 AstrBot 的星趴设置或插件配置中保存 API Key。")
             if loop.time() < self.retry_at:
                 raise ApiError(ERRORS[429])
             if self.http is None or self.http.closed:
-                self.http = aiohttp.ClientSession()
+                self.http = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
             headers = {"Authorization": "Bearer " + key}
             try:
                 async with self.http.request(
                     "POST" if body is not None else "GET",
-                    BASE_URL + path,
+                    base_url + path,
                     headers=headers,
                     params=query,
                     json=body,
@@ -120,7 +153,10 @@ class AstralAPI:
                 await asyncio.sleep(0.3)
 
     async def login_url(self, user_id):
+        base_url = self.base_url
         envelope = await self.request("/api/generate-token", query={"user_id": user_id})
+        if base_url != self.base_url:
+            raise ApiError("服务地址已更改，请重新获取登录链接。")
         url = envelope.get("url")
         if not isinstance(url, str) and isinstance(envelope.get("data"), dict):
             url = envelope["data"].get("url")
@@ -128,12 +164,13 @@ class AstralAPI:
             data = envelope.get("data")
             token = envelope.get("token") or (data.get("token") if isinstance(data, dict) else None)
             if isinstance(token, str) and re.fullmatch(r"[a-zA-Z0-9_.~-]{1,512}", token):
-                url = BASE_URL.rstrip("/") + "/?" + urlencode({"token": token})
-        if not isinstance(url, str) or len(url) > 2048 or any(ord(c) < 32 for c in url):
+                url = base_url + "/?" + urlencode({"token": token})
+        if not isinstance(url, str) or len(url) > 2048 or re.search(r"[\s\\\x00-\x1f\x7f]", url):
             raise ApiError("登录服务未返回有效链接。")
         try:
             link = urlsplit(url)
-            valid = link.scheme == "https" and link.netloc == urlsplit(BASE_URL).netloc
+            base = urlsplit(base_url)
+            valid = bool(base.netloc) and link.scheme == base.scheme and link.netloc.lower() == base.netloc.lower()
         except ValueError:
             valid = False
         if not valid:

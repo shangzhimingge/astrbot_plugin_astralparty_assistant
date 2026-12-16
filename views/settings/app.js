@@ -1,6 +1,7 @@
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 const form = document.querySelector("#settings-form");
 const fields = document.querySelector("#fields");
+const urlInput = document.querySelector("#api-base-url");
 const keyInput = document.querySelector("#api-key");
 const keyHint = document.querySelector("#key-hint");
 const clearKey = document.querySelector("#clear-key");
@@ -39,12 +40,16 @@ function changes() {
   return patch;
 }
 
+function serviceReady() {
+  return keyConfigured && Boolean(savedConfig?.api_base_url?.trim());
+}
+
 function renderControls() {
   fields.disabled = busy || savedConfig === null;
   const dirty = savedConfig && Object.keys(changes()).length;
   saveButton.disabled = fields.disabled || !dirty;
   $("sync").disabled = fields.disabled || !!dirty || !!ticket;
-  $("login").disabled = fields.disabled || !!ticket || !!dirty || !keyConfigured;
+  $("login").disabled = fields.disabled || !!ticket || !!dirty || !serviceReady();
   $("confirm").disabled = $("cancel").disabled = busy;
   for (const select of $("roster").querySelectorAll("select")) select.disabled = busy;
   if (dirty && feedback.dataset.error !== "true" && !busy) showMessage("有未保存的修改，请先保存或撤销。");
@@ -55,6 +60,8 @@ function renderControls() {
   clearKey.hidden = !keyConfigured;
   clearKey.textContent = clearPending ? "撤销清除" : "清除";
   keyHint.textContent = clearPending ? "保存后将清除 API Key。"
+    : keyConfigured && urlInput.value.trim() && urlInput.value.trim() !== savedConfig?.api_base_url && !keyInput.value.trim()
+    ? "保存后将使用已有 Key 请求新地址，请核对服务地址。"
     : keyConfigured ? "留空保留已保存的 Key，填写新值可替换。"
     : "填写 API 文档中 Bearer 后的值。";
 }
@@ -78,8 +85,9 @@ function renderSettings(data) {
   }
   keyInput.value = "";
   keyInput.placeholder = keyConfigured ? "••••••••" : "输入 API Key";
-  apiStatus.dataset.configured = keyConfigured;
-  apiStatus.textContent = keyConfigured ? "API Key 已配置" : "API Key 未配置";
+  apiStatus.dataset.configured = serviceReady();
+  apiStatus.textContent = !savedConfig.api_base_url?.trim() ? "服务地址未配置"
+    : keyConfigured ? "查询服务已配置" : "API Key 未配置";
 }
 
 async function loadSettings() {
@@ -133,7 +141,7 @@ form.addEventListener("submit", async (event) => {
   showMessage("正在保存…");
   try {
     renderSettings(await bridge.apiPost("settings", patch));
-    if ("api_key" in patch) hideQR();
+    if ("api_key" in patch || "api_base_url" in patch) hideQR();
     showMessage("设置已保存并生效。");
   } catch (error) {
     showMessage(error.message || "保存失败，请重试。", true);
@@ -159,7 +167,7 @@ function visit(page) {
 document.querySelectorAll("nav button").forEach(tab => {
   tab.onclick = () => visit(tab.dataset.page);
 });
-$("go-key").onclick = () => { visit("options"); keyInput.focus(); };
+$("go-key").onclick = () => { visit("options"); (urlInput.value.trim() ? keyInput : urlInput).focus(); };
 
 function element(tag, text, cls = "") {
   const el = document.createElement(tag);
@@ -241,9 +249,9 @@ $("search").oninput = $("filter").onchange = renderRoster;
 $("search").onkeydown = e => { if (e.key === "Enter") e.preventDefault(); };
 
 function showAccount() {
-  $("account-state").textContent = !keyConfigured ? "先在插件配置中保存 API Key。" :
+  $("account-state").textContent = !serviceReady() ? "先在插件配置中保存服务地址和 API Key。" :
     uid ? "上次确认的账号 · UID " + uid : "尚未确认查询账号";
-  $("go-key").hidden = keyConfigured;
+  $("go-key").hidden = serviceReady();
   $("login").textContent = uid ? "重新登录" : "扫码登录";
 }
 

@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT.parent))
 module = importlib.import_module(ROOT.name + ".astral_api")
 
 
-def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
+def test_real_http_requests_use_documented_paths_body_and_auth():
     key = "local-test-key"
     config = {"api_key": key}
 
@@ -24,7 +24,7 @@ def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
             requests.append((request.path, request.method, authorization, body))
             if request.path == "/api/generate-token":
                 return web.json_response({"status": "success", "code": 0,
-                                          "url": "https://api-astral-party.seewhyran.top/?token=test"})
+                                          "url": "https://other.example/?token=test"})
             if body.get("params", {}).get("playerId") == "9000000":
                 return web.json_response({"status": "error", "code": 429, "msg": "sensitive test"})
             return web.json_response({"status": "success", "code": 0, "data": {"ready": True}})
@@ -36,7 +36,7 @@ def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()
         port = runner.addresses[0][1]
-        monkeypatch.setattr(module, "BASE_URL", f"http://127.0.0.1:{port}")
+        config["api_base_url"] = f"http://127.0.0.1:{port}/"
         api = module.AstralAPI(config)
         bot_id = "bot:test-backend-session"
         try:
@@ -72,6 +72,8 @@ def test_real_http_requests_use_documented_paths_body_and_auth(monkeypatch):
         assert len(requests) == 7
 
     asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("actor,hint", [("qq:12345678", "/星趴登录 确认"), ("bot:demo", "/星趴Bot登录")])
 def test_expired_session_hint(actor, hint):
     from unittest.mock import AsyncMock
@@ -79,3 +81,40 @@ def test_expired_session_hint(actor, hint):
     api.request = AsyncMock(side_effect=module.ApiError("session", 404))
     with pytest.raises(module.ApiError, match=hint):
         asyncio.run(api.login(actor))
+
+
+@pytest.mark.parametrize("value", [
+    None, 123, "example.org", "ftp://localhost", "https://", "http://service.example",
+    "https://user:pass@api.example", "https://api.example/?key=x", "https://api.example/#x",
+    "https://api.example:99999", "https://a b", "https://bad\\host", "https://bad\nhost",
+    "https://api.example/p/../x", "http://localhost@elsewhere.example",
+])
+def test_reject_bad_address_before_network(value):
+    api = module.AstralAPI({"api_key": "test", "api_base_url": value})
+    assert not api.configured
+    with pytest.raises(module.ApiError, match="服务地址"):
+        asyncio.run(api.request("/api/test"))
+    assert api.http is None
+
+
+def test_key_only_has_no_default_service():
+    api = module.AstralAPI({"api_key": "test"})
+    assert api.base_url == "" and not api.configured
+    with pytest.raises(module.ApiError, match="服务地址"):
+        asyncio.run(api.login_url("bot:test"))
+    assert api.http is None
+
+
+def test_login_origin_token_fallback_and_service_change():
+    from unittest.mock import AsyncMock
+    config = {"api_key": "test", "api_base_url": "  https://example.org:8443/party/// "}
+    api = module.AstralAPI(config)
+    api.request = AsyncMock(return_value={"data": {"token": "test-token"}})
+    assert asyncio.run(api.login_url("bot:test")) == "https://example.org:8443/party/?token=test-token"
+    config["api_base_url"] = "https://new.example"
+    api.request.return_value = {"url": "https://new.example/authorize"}
+    assert asyncio.run(api.login_url("bot:test")) == "https://new.example/authorize"
+    for bad in ["https://example.org:8443/", "https://new.example:444/", "http://new.example/"]:
+        api.request.return_value = {"url": bad}
+        with pytest.raises(module.ApiError, match="域名"):
+            asyncio.run(api.login_url("bot:test"))

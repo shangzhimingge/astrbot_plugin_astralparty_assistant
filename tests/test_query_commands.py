@@ -79,7 +79,7 @@ def test_confirm_login_town_and_rank_are_scoped_to_requester(plugin):
     owner = QQEvent(group="")
     other = QQEvent(sender="98765432", group="")
     api = plugin.query.api
-    api.login_url = AsyncMock(return_value="https://api-astral-party.seewhyran.top/?token=demo")
+    api.login_url = AsyncMock(return_value="https://example.invalid/?token=demo")
     api.login = AsyncMock(return_value={
         "account": {"playerId": "1234567", "nick": "小镇玩家"},
         "player": {"roleCard": {"122": {"defId": 122, "fightCount": 8}}},

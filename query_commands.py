@@ -333,7 +333,7 @@ class QueryCommands:
                 target.pop("refresh_legacy", None)
                 target["detail_checked"] = True
             except ApiError as exc:
-                if str(exc.code) in ("401", "403", "404", "429") or not self.api.api_key:
+                if str(exc.code) in ("401", "403", "404", "429") or not self.api.configured:
                     break
 
     @staticmethod
@@ -995,7 +995,7 @@ class QueryCommands:
             await asyncio.sleep(3600)
 
     def start(self):
-        if self.archiver is None and self.config.get("auto_archive_matches", False) and self.api.api_key:
+        if self.archiver is None and self.config.get("auto_archive_matches", False) and self.api.configured:
             self.archiver = asyncio.create_task(self.archive())
 
     async def stop_archive(self):

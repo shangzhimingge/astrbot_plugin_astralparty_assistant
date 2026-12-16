@@ -67,10 +67,17 @@ def test_view_and_query_client_share_live_config(monkeypatch, tmp_path):
 
     async def exercise():
         before = await routes["GET"]()
+        assert before["config"]["api_base_url"] == ""
         assert before["api_key_configured"] is True
         assert "api_key" not in before["config"]
         assert "test-original" not in json.dumps(before)
         assert plugin.query.api.api_key == "test-original"
+        request.json.return_value = {"api_base_url": "https://example.invalid/party///"}
+        after = await routes["POST"]()
+        assert after["config"]["api_base_url"] == "https://example.invalid/party"
+        assert plugin.query.api.configured and plugin.query.api.api_key == "test-original"
+        restored = json.loads(config_path.read_text(encoding="utf-8"))
+        assert type(plugin.query.api)(restored).base_url == "https://example.invalid/party"
         request.json.return_value = {"api_key": "test-updated", "image_output": False}
         after = await routes["POST"]()
         assert after["config"]["image_output"] is False
@@ -87,6 +94,7 @@ def test_view_and_query_client_share_live_config(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("payload", [
+    {"api_base_url": "https://admin:password@example.org"}, {"api_base_url": 0},
     None, {"unrecognized": "value"}, {"api_key": "Bearer example"},
     {"api_key": "test\r\nkey"}, {"update_interval_hours": 0},
     {"update_interval_hours": True}, {"image_output": "false"},
@@ -124,8 +132,17 @@ def test_scheduling_reacts_to_settings_without_reinitializing(monkeypatch, tmp_p
             await asyncio.wait_for(refreshed.wait(), timeout=1)
             plugin.config.update(api_key="test-key", auto_archive_matches=True)
             await plugin.apply_settings({"api_key": "test-key", "auto_archive_matches": True})
+            assert plugin.query.archiver is None
+            plugin.config["api_base_url"] = "https://example.invalid"
+            await plugin.apply_settings({"api_base_url": "https://example.invalid"})
             archiver = plugin.query.archiver
             assert archiver is not None
+            plugin.config["api_base_url"] = ""
+            await plugin.apply_settings({"api_base_url": ""})
+            assert archiver.cancelled() and plugin.query.archiver is None
+            plugin.config["api_base_url"] = "https://example.invalid"
+            await plugin.apply_settings({"api_base_url": "https://example.invalid"})
+            archiver = plugin.query.archiver
             plugin.config["api_key"] = ""
             await plugin.apply_settings({"api_key": ""})
             assert archiver.cancelled() and plugin.query.archiver is None
@@ -152,7 +169,8 @@ def dashboard(monkeypatch, tmp_path):
     def register(route, handler, methods, desc):
         routes[route.split("/")[-1], methods[0]] = handler
 
-    config = SavedConfig(tmp_path / "config.json", api_key="test-original", auto_update=False)
+    config = SavedConfig(tmp_path / "config.json", api_key="test-original", auto_update=False,
+                         api_base_url="https://example.invalid")
     plugin = load_plugin(monkeypatch, tmp_path, context=SimpleNamespace(register_web_api=register), config=config)
 
     async def call(body=None, route="settings"):
@@ -211,7 +229,7 @@ def test_dashboard_login_requires_own_ticket_and_uses_only_bot(dashboard):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("action", ["cancel", "replace_key", "expire"])
+@pytest.mark.parametrize("action", ["cancel", "replace_key", "replace_url", "expire"])
 def test_dashboard_ticket_revocation(dashboard, action, monkeypatch):
     plugin, call, _ = dashboard
     api = plugin.query.api
@@ -225,6 +243,8 @@ def test_dashboard_ticket_revocation(dashboard, action, monkeypatch):
         code = (await call({"action": "start"}, "control"))["ticket"]
         if action == "cancel":
             await call({"action": "cancel", "ticket": code}, "control")
+        if action == "replace_url":
+            await call({"api_base_url": "https://other.example"})
         if action == "replace_key":
             await call({"api_key": "new-test-key"})
         assert (await call({"action": "confirm", "ticket": code}, "control"))[0] == 400

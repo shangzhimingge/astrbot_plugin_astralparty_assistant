@@ -76,9 +76,13 @@ class MyPlugin(Star):
     async def apply_settings(self, changes):
         if changes.keys() & {"auto_update", "update_interval_hours"}:
             self._catalog_settings_changed.set()
-        if changes.keys() & {"api_key", "auto_archive_matches"}:
-            if not self.config.get("auto_archive_matches") or not self.query.api.api_key:
-                await self.query.stop_archive()
+        credentials_changed = changes.keys() & {"api_base_url", "api_key"}
+        if credentials_changed:
+            self.query.pending.clear()
+            self.query.api.retry_at = 0.0
+            self.query.assets_until = 0.0
+        if credentials_changed or "auto_archive_matches" in changes:
+            await self.query.stop_archive()
             self.query.start()
 
     async def _refresh(self):

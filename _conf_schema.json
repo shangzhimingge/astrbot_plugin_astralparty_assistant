@@ -1,4 +1,10 @@
 {
+  "api_base_url": {
+    "description": "星趴数据服务地址",
+    "type": "string",
+    "default": "",
+    "hint": "手动填写可信的 HTTPS 服务根地址，可带路径前缀。本机可用 HTTP。留空停用游戏查询和登录。"
+  },
   "api_key": {
     "description": "星趴数据服务 API Key",
     "type": "string",

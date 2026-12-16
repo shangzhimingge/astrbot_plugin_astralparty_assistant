@@ -3,7 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from .astral_api import normalize_api_key
+from .astral_api import normalize_api_key, normalize_base_url
 from .dashboard import Dashboard
 from .draft import overrides
 
@@ -22,6 +22,8 @@ def validate_changes(payload):
         field = SCHEMA[key]
         if key == "api_key":
             value = normalize_api_key(value)
+        elif key == "api_base_url":
+            value = normalize_base_url(value)
         elif key == "role_overrides":
             roles = overrides(value, strict=True)
             value = [f"{cid}:{role}" for cid, role in roles.items()]
@@ -106,7 +108,7 @@ def register_settings_page(context, config, query, on_change):
                     save_changes(config, changes)
                 except OSError:
                     return error_response("无法写入插件配置，请检查 AstrBot 数据目录权限。", status_code=500)
-                if "api_key" in changes:
+                if changes.keys() & {"api_base_url", "api_key"}:
                     panel.ticket = None
                 await on_change(changes)
             return await read_settings()
