@@ -753,3 +753,44 @@ def test_friend_diagnostic_empty_and_status_only(plugin):
     result = send(plugin.friends, owner, "诊断")
     assert "lastOnlineTime: NoneType" in result and "部分结构" in result
     assert len(result) < 1200
+
+
+def test_friend_time_diagnostic_groups_and_hides_values(plugin):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    query.api.friends = AsyncMock(return_value={"friends": [
+        {"name": "测试昵称", "playerId": "998877", "isOnline": True,
+         "loginTime": "1799999999", "offlineTime": "0"},
+        {"playerInfo": {"isOnline": True, "loginTime": 1788888888, "offlineTime": 0}},
+        {"isOnline": False, "loginTime": "1799999999123", "offlineTime": "2026-12-17T03:14:15.123Z"},
+        {"loginTime": "secret-token", "offlineTime": None},
+        {"isOnline": "false", "offlineTime": ""},
+    ]})
+    result = send(plugin.friends, QQEvent(group=""), "诊断")
+    assert "在线 × 2 | 10 位（Unix 秒） | 零值" in result
+    assert "离线 × 1 | 13 位（Unix 毫秒） | YYYY-MM-DDThh:mm:ss.fffZ" in result
+    assert "状态未知 × 1 | 未知格式 | 空值" in result
+    assert "状态未知 × 1 | 缺失 | 空串" in result
+    assert "friends[].loginTime: str" in result
+    for raw in ("测试昵称", "998877", "1799999999", "1788888888", "2026", "03:14", "secret-token"):
+        assert raw not in result
+    query.api.friends.assert_awaited_once_with("qq:12345678", 1)
+
+
+@pytest.mark.parametrize("value, label", [
+    ("1799999999.123", "10 位 + 3 位小数（Unix 秒）"),
+    ("1799999999123456", "16 位（Unix 微秒）"),
+    ("1799999999123456789", "19 位（Unix 纳秒）"),
+    ("9999999999999", "13 位数字（单位未知）"),
+    ("20261217031415", "YYYYMMDDhhmmss"),
+    ("2026/12/17 03:14:15", "YYYY/MM/DD hh:mm:ss（无时区）"),
+    ("2026-12-17T03:14:15+08:00", "YYYY-MM-DDThh:mm:ss±hh:mm"),
+    ("2026-02-30 03:14:15", "无效日期"),
+    (False, "未知格式"),
+])
+def test_friend_timestamp_units(plugin, value, label):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    query.api.friends = AsyncMock(return_value={"friends": [{"loginTime": value}]})
+    result = send(plugin.friends, QQEvent(group=""), "诊断")
+    assert label in result and str(value) not in result

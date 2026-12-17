@@ -1,6 +1,7 @@
 """Decode documented envelopes and known game message fields."""
 import math
 import re
+from collections import Counter
 from datetime import datetime
 
 from .astral_api import ApiError
@@ -63,6 +64,71 @@ _FRIEND_TIME = re.compile(
 )
 
 
+def _friend_time_format(value):
+    """Return fixed labels only; never echo untrusted time strings."""
+    if value is None:
+        return "空值"
+    if (type(value) not in (str, int, float) or (isinstance(value, str) and len(value) > 80)
+            or (type(value) is int and value.bit_length() > 64)):
+        return "未知格式"
+    text = str(value).strip()
+    if not text:
+        return "空串"
+    if re.fullmatch(r"0+(?:\.0+)?", text):
+        return "零值"
+    if re.fullmatch(r"[0-9]{14}", text):
+        try:
+            datetime.strptime(text, "%Y%m%d%H%M%S")
+            return "YYYYMMDDhhmmss"
+        except ValueError:
+            return "无效日期"
+    numeric = re.fullmatch(r"([0-9]{1,19})(?:\.([0-9]{1,9}))?", text)
+    if numeric:
+        digits, fraction = numeric.groups()
+        unit = {10: "秒", 13: "毫秒", 16: "微秒", 19: "纳秒"}.get(len(digits))
+        # Plausibility check: Unix seconds between 2001 and 2100, not a duration.
+        if unit and 1_000_000_000 <= int(digits[:10]) < 4_102_444_800:
+            suffix = f" + {len(fraction)} 位小数" if fraction else ""
+            return f"{len(digits)} 位{suffix}（Unix {unit}）"
+        return f"{len(digits)} 位数字（单位未知）"
+    date = re.fullmatch(
+        r"([0-9]{4})([-/])([0-9]{2})\2([0-9]{2})([ T])([0-9]{2}:[0-9]{2}:[0-9]{2})"
+        r"(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:?[0-9]{2})?", text)
+    if not date:
+        return "未知格式"
+    year, sep, month, day, joiner, clock, fraction, zone = date.groups()
+    try:
+        datetime.fromisoformat(f"{year}-{month}-{day}T{clock}")
+    except ValueError:
+        return "无效日期"
+    pattern = f"YYYY{sep}MM{sep}DD{joiner}hh:mm:ss"
+    if fraction:
+        pattern += f".{'f' * len(fraction)}"
+    return pattern + ("Z" if zone == "Z" else "±hh:mm" if zone else "（无时区）")
+
+
+def _friend_time_summary(friends):
+    if not isinstance(friends, list) or not friends:
+        return []
+    groups = Counter()
+    for item in friends[:512]:
+        if not isinstance(item, dict):
+            continue
+        info = first(item, "playerInfo", "info", default={})
+        row = {**info, **item} if isinstance(info, dict) else item
+        online = row.get("isOnline")
+        status = "在线" if online is True else "离线" if online is False else "状态未知"
+        login, offline = (_friend_time_format(row[k]) if k in row else "缺失"
+                          for k in ("loginTime", "offlineTime"))
+        groups[status, login, offline] += 1
+    lines = ["状态 × 人数 | loginTime | offlineTime（单位按格式推断）"]
+    for (status, login, offline), count in groups.most_common(6):
+        lines.append(f"{status} × {count} | {login} | {offline}")
+    if len(groups) > 6 or len(friends) > 512:
+        lines.append("仅展示部分分组。")
+    return lines
+
+
 def friend_diagnostic(data):
     """Summarize one page without copying values or arbitrary dictionary keys."""
     fields, candidates = set(), set()
@@ -95,7 +161,8 @@ def friend_diagnostic(data):
             visit(child, f"{path}.{segment}" if path else segment, depth + 1, time_key)
 
     visit(data, "", 0)
-    lines = ["星趴好友诊断 · 第 1 页（仅字段和类型）"]
+    lines = ["星趴好友诊断 · 第 1 页（脱敏）"]
+    lines.extend(_friend_time_summary(first(data, "friends")))
     if candidates:
         lines.append("疑似上线/离线字段（含义待核实）：")
     elif not first(data, "friends"):

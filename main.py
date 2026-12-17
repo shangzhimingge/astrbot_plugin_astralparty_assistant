@@ -181,7 +181,7 @@ class MyPlugin(Star):
 
     @filter.command("星趴好友", alias={"趴好友"})
     async def friends(self, event: AstrMessageEvent, page: str = ""):
-        """群聊或私聊查询本人好友状态，默认合并为一张图。私聊加“诊断”查看字段结构。"""
+        """群聊或私聊查询本人好友状态，默认合并为一张图。私聊加“诊断”查看脱敏时间格式和字段结构。"""
         async for reply in self.query.run(event, "好友", [page] if page else []):
             yield reply
 
