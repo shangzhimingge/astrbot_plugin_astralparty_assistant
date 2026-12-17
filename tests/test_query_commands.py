@@ -817,3 +817,36 @@ def test_friend_offline_times_in_report(plugin, monkeypatch):
     assert labels[:4] == ["刚刚下线", "1 分钟前下线", "2 小时前下线", "3 天前下线"]
     assert labels[4:10] == ["离线 · 下线时间未知"] * 6
     assert labels[10:] == ["10 分钟前下线", "在线", "在房间"]
+
+
+def test_offline_diagnostic_only_counts_offline_anomalies(plugin):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    friends = [{"isOnline": False, "loginTime": "0", "offlineTime": "1699999999"}] * 69
+    friends += [{"isOnline": False, "loginTime": "0", "offlineTime": "-1",
+                 "name": "隐藏昵称", "playerId": "778899"}] * 8
+    friends += [{"isOnline": True, "loginTime": "0", "offlineTime": "-1"}]
+    query.api.friends = AsyncMock(return_value={"friends": friends})
+    result = send(plugin.friends, QQEvent(group=""), "诊断")
+    assert "离线且下线时间未知：8 人" in result
+    assert "offlineTime · str · 疑似占位值（负一） × 8" in result
+    assert "在线 × 1" in result and "离线 × 69" in result
+    assert not any(value in result for value in ("1699999999", "隐藏昵称", "778899", "-1"))
+    query.api.friends.assert_awaited_once_with("qq:12345678", 1)
+
+
+def test_offline_diagnostic_shape_only(plugin):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    raw = ["-62135596800", "-876543", "1699999999123", "3999999999",
+           "nUll", "secret-84723", "1.234e+09", "18:31:56"]
+    friends = [{"playerInfo": {"isOnline": False}, "offlineTime": value} for value in raw]
+    friends.append({"offlineTime": "statusUnknown"})
+    query.api.friends = AsyncMock(return_value={"friends": friends})
+    result = send(plugin.friends, QQEvent(group=""), "诊断")
+    assert "离线且下线时间未知：8 人" in result
+    for label in ("默认日期", "负整数（6 位）", "Unix 毫秒", "晚于当前时间",
+                  "文本占位符", "12 字符（数字、字母、分隔符）", "科学计数法", "仅时分秒"):
+        assert label in result
+    assert all(value not in result for value in raw + ["statusUnknown", "secret", "84723"])
+    assert len(result) < 1200

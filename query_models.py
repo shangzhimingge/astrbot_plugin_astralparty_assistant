@@ -1,6 +1,7 @@
 """Decode documented envelopes and known game message fields."""
 import math
 import re
+import time
 from collections import Counter
 from datetime import datetime
 
@@ -107,10 +108,48 @@ def _friend_time_format(value):
     return pattern + ("Z" if zone == "Z" else "±hh:mm" if zone else "（无时区）")
 
 
+def _offline_seconds(raw, now):
+    stamp = number(raw.strip() if isinstance(raw, str) else raw)
+    return stamp if stamp is not None and 1_000_000_000 <= stamp <= now else None
+
+
+def _offline_issue(raw, label, now):
+    """Classify rejected timestamps using fixed labels, never snippets of input."""
+    if _offline_seconds(raw, now) is not None:
+        return None
+    if label in ("缺失", "空值", "空串", "零值"):
+        return label
+    if type(raw) not in (int, str, float):
+        return "非数值类型"
+    if (isinstance(raw, str) and len(raw) > 80) or (type(raw) is int and raw.bit_length() > 64):
+        return "超长值"
+    text = str(raw).strip()
+    if text in ("-1", "-62135596800", "-62135596800000") or re.fullmatch(
+            r"000[01]-0[01]-0[01][ T]00:00:00(?:\.0+)?Z?", text):
+        return "疑似占位值（负一）" if text == "-1" else "疑似默认日期占位"
+    if text.lower() in ("null", "none", "nil", "n/a", "undefined", "nan", "-", "--"):
+        return "文本占位符"
+    if re.fullmatch(r"-[0-9]+", text):
+        return f"负整数（{len(text) - 1} 位）"
+    if re.fullmatch(r"[0-9]{10}", text):
+        return "秒数晚于当前时间" if int(text) > now else "秒数过早"
+    if label != "未知格式":
+        return label
+    if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?[eE][+-]?[0-9]+", text):
+        return "科学计数法"
+    if re.fullmatch(r"[0-9]+:[0-9]{2}:[0-9]{2}", text):
+        return "仅时分秒"
+    kinds = [name for name, pattern in (("数字", r"[0-9]"), ("字母", r"[a-zA-Z]"),
+                                       ("分隔符", r"[-/:. +]"), ("其他", r"[^a-zA-Z0-9/:. +\-]"))
+             if re.search(pattern, text)]
+    return f"{len(text)} 字符（{'、'.join(kinds)}）"
+
+
 def _friend_time_summary(friends):
     if not isinstance(friends, list) or not friends:
         return []
-    groups = Counter()
+    groups, issues = Counter(), Counter()
+    now = int(time.time())
     for item in friends[:512]:
         if not isinstance(item, dict):
             continue
@@ -121,7 +160,18 @@ def _friend_time_summary(friends):
         login, offline = (_friend_time_format(row[k]) if k in row else "缺失"
                           for k in ("loginTime", "offlineTime"))
         groups[status, login, offline] += 1
-    lines = ["状态 × 人数 | loginTime | offlineTime（单位按格式推断）"]
+        if online is False:
+            raw = row.get("offlineTime")
+            issue = _offline_issue(raw, offline, now)
+            if issue:
+                kind = type(raw).__name__ if "offlineTime" in row else "无字段"
+                issues[kind, issue] += 1
+    lines = [f"离线且下线时间未知：{sum(issues.values())} 人（仅统计离线）"]
+    for (kind, issue), count in issues.most_common(8):
+        lines.append(f"offlineTime · {kind} · {issue} × {count}")
+    if len(issues) > 8:
+        lines.append("异常格式仅列前 8 类。")
+    lines.append("状态 × 人数 | loginTime | offlineTime（单位按格式推断）")
     for (status, login, offline), count in groups.most_common(6):
         lines.append(f"{status} × {count} | {login} | {offline}")
     if len(groups) > 6 or len(friends) > 512:
@@ -162,14 +212,14 @@ def friend_diagnostic(data):
 
     visit(data, "", 0)
     lines = ["星趴好友诊断 · 第 1 页（脱敏）"]
-    lines.extend(_friend_time_summary(first(data, "friends")))
+    summary = _friend_time_summary(first(data, "friends"))
     if candidates:
-        lines.append("疑似上线/离线字段（含义待核实）：")
+        heading = "疑似上线/离线字段（含义待核实）："
     elif not first(data, "friends"):
-        lines.append("本页没有可检查的好友记录。")
+        heading = "本页没有可检查的好友记录。"
     else:
-        lines.append("本页未识别到上线或离线时间字段。")
-    for line in [*sorted(candidates), "其他结构（* 表示隐藏字段名）：", *sorted(fields)]:
+        heading = "本页未识别到上线或离线时间字段。"
+    for line in [*summary, heading, *sorted(candidates), "其他结构（* 表示隐藏字段名）：", *sorted(fields)]:
         if sum(map(len, lines)) + len(lines) + len(line) > 1120:
             truncated = True
             break
@@ -300,9 +350,8 @@ def friend_status(row, now):
     """Use offlineTime only for explicitly offline friends; it is not a login time."""
     if first(row, "isOnline") is not False:
         return offline_status(row)
-    raw = first(row, "offlineTime")
-    stamp = number(raw.strip() if isinstance(raw, str) else raw)
-    if stamp is None or not 1_000_000_000 <= stamp <= now:
+    stamp = _offline_seconds(first(row, "offlineTime"), now)
+    if stamp is None:
         return "离线 · 下线时间未知"
     elapsed = now - stamp
     for seconds, unit in ((86400, "天"), (3600, "小时"), (60, "分钟")):
