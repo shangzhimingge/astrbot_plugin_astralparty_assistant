@@ -19,7 +19,7 @@ from .query_models import (METRICS, account_profile, clean, contribution_scores,
                            has_pve_potential, merge_match, number, offline_status, player_display,
                            player_info, player_rows,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
-                           room_players, score_diagnostic, friend_diagnostic, time_label)
+                           room_players, score_diagnostic, friend_diagnostic, friend_status, time_label)
 from .query_store import QueryStore
 from .replay import ReplayClient, ReplayError
 
@@ -1024,8 +1024,12 @@ class QueryCommands:
                 break
             before = len(rows)
             truncated = False
+            now = int(time.time())
             for item in friends:
-                row = first(item, "playerInfo", "info", default=item)
+                if not isinstance(item, dict):
+                    continue
+                info = first(item, "playerInfo", "info")
+                row = {**info, **item} if isinstance(info, dict) else item
                 uid = number(first(row, "playerId", "id"))
                 if uid and uid not in seen:
                     if len(rows) == 120:
@@ -1033,7 +1037,7 @@ class QueryCommands:
                         break
                     seen.add(uid)
                     rows.append((clean(first(row, "name", "nick"), f"UID {uid}"),
-                                 f"UID {uid} · {offline_status(row)}"))
+                                 f"UID {uid} · {friend_status(row, now)}"))
             if truncated:
                 note = "最多显示 120 人" if args else f"前 120 人 · 续查 /星趴好友 {page}"
                 break

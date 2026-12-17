@@ -794,3 +794,26 @@ def test_friend_timestamp_units(plugin, value, label):
     query.api.friends = AsyncMock(return_value={"friends": [{"loginTime": value}]})
     result = send(plugin.friends, QQEvent(group=""), "诊断")
     assert label in result and str(value) not in result
+
+
+def test_friend_offline_times_in_report(plugin, monkeypatch):
+    query = plugin.query
+    module = sys.modules[type(query).__module__]
+    now = 1799999999
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: now))
+    query.store.verify("qq:12345678", "1234567")
+    query.api.friends = AsyncMock(return_value={"isEnd": True, "friends": [
+        {"playerId": str(i), "isOnline": False, "loginTime": "0", "offlineTime": stamp}
+        for i, stamp in enumerate([str(now - 5), str(now - 60), now - 7200, str(now - 259200),
+                                   "0", "-1", "unknown", None, now + 1, now * 1000], 1)
+    ] + [
+        {"playerInfo": {"playerId": "11", "isOnline": False}, "offlineTime": str(now - 600)},
+        {"playerId": "12", "isOnline": True, "offlineTime": str(now - 7200)},
+        {"playerId": "13", "isOnline": True, "roomId": "123", "offlineTime": "-1"},
+    ]})
+    report = asyncio.run(query.friends(QQEvent(), []))
+    assert report.items == report.fallback
+    labels = [status.split(" · ", 1)[1] for _, status in report.items]
+    assert labels[:4] == ["刚刚下线", "1 分钟前下线", "2 小时前下线", "3 天前下线"]
+    assert labels[4:10] == ["离线 · 下线时间未知"] * 6
+    assert labels[10:] == ["10 分钟前下线", "在线", "在房间"]

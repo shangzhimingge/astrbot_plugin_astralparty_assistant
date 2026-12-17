@@ -296,6 +296,21 @@ def account_profile(data):
     return str(uid), clean(first(account, "nick")), player
 
 
+def friend_status(row, now):
+    """Use offlineTime only for explicitly offline friends; it is not a login time."""
+    if first(row, "isOnline") is not False:
+        return offline_status(row)
+    raw = first(row, "offlineTime")
+    stamp = number(raw.strip() if isinstance(raw, str) else raw)
+    if stamp is None or not 1_000_000_000 <= stamp <= now:
+        return "离线 · 下线时间未知"
+    elapsed = now - stamp
+    for seconds, unit in ((86400, "天"), (3600, "小时"), (60, "分钟")):
+        if elapsed >= seconds:
+            return f"{elapsed // seconds} {unit}前下线"
+    return "刚刚下线"
+
+
 def offline_status(data):
     state = clean(first(data, "state"), "")
     if number(first(data, "roomId", "room_id")):
