@@ -14,7 +14,7 @@ from .reports import guide
 from .query_commands import HELP as QUERY_HELP, QueryCommands, send_qq_help
 
 
-@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行。", "1.11.0")
+@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行。", "1.12.0")
 class MyPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
