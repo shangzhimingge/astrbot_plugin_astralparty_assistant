@@ -6,10 +6,11 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools, register
 
+from .command_aliases import CommandAliases, prefixes
 from .draft import CatalogError, plan
 from .library import CatalogStore
 from .poster import AvatarCache, TEMPLATE_PATH, prepare_card, render_card
-from .config_view import PLUGIN_ID, PRIVATE_KEY_PATH, import_private_key, register_settings_page
+from .config_view import SCHEMA, PLUGIN_ID, PRIVATE_KEY_PATH, import_private_key, register_settings_page
 from .reports import guide
 from .query_commands import HELP as QUERY_HELP, QueryCommands, send_qq_help
 
@@ -19,6 +20,7 @@ class MyPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.config = config
+        self.aliases = CommandAliases(__name__)
         data_dir = StarTools.get_data_dir(PLUGIN_ID)
         self.catalog = CatalogStore(data_dir / "catalog.json", config)
         self.query = QueryCommands(data_dir, config, self.catalog)
@@ -64,7 +66,22 @@ class MyPlugin(Star):
                 logger.warning("发送抽取图片失败，使用文字：%s", exc)
         yield event.plain_result(result.text())
 
+    def _sync_aliases(self):
+        try:
+            names = prefixes(self.config.get("command_aliases", SCHEMA["command_aliases"]["default"]))
+        except ValueError as exc:
+            logger.warning("星趴别名设置无效：%s", exc)
+            names = []
+        try:
+            skipped = self.aliases.apply(names)
+        except (ImportError, AttributeError):
+            logger.warning("当前 AstrBot 未提供兼容的指令过滤器，保留内置指令。")
+            return
+        if skipped:
+            logger.warning("星趴已跳过冲突的指令别名：%s", "、".join(sorted(skipped)))
+
     async def initialize(self):
+        self._sync_aliases()
         try:
             import_private_key(self.config, PRIVATE_KEY_PATH)
         except (OSError, ValueError):
@@ -74,6 +91,8 @@ class MyPlugin(Star):
         self._update_task = asyncio.create_task(self._auto_update())
 
     async def apply_settings(self, changes):
+        if "command_aliases" in changes:
+            self._sync_aliases()
         if changes.keys() & {"auto_update", "update_interval_hours"}:
             self._catalog_settings_changed.set()
         credentials_changed = changes.keys() & {"api_base_url", "api_key"}

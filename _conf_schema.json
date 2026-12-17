@@ -1,4 +1,10 @@
 {
+  "command_aliases": {
+    "description": "指令别名前缀",
+    "type": "list",
+    "default": ["趴"],
+    "hint": "每项一个前缀，如 趴、派对，分别触发 趴帮助、派对帮助。最多 20 项，每项 1–16 个字，不填唤醒符。清空仅移除额外别名，保留内置指令。"
+  },
   "api_base_url": {
     "description": "星趴数据服务地址",
     "type": "string",

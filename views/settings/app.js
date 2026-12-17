@@ -27,6 +27,13 @@ function showMessage(message, error = false) {
 function changes() {
   const patch = {};
   for (const input of inputs) {
+    if (input.name === "command_aliases") {
+      const aliases = [...new Set(input.value.split(/[\s,，、]+/u).filter(Boolean))];
+      if (JSON.stringify(aliases) !== JSON.stringify(savedConfig?.command_aliases ?? [])) {
+        patch.command_aliases = aliases;
+      }
+      continue;
+    }
     const value = input.type === "checkbox" ? input.checked
       : input.type === "number" ? input.valueAsNumber
       : input.value.trim();
@@ -80,7 +87,8 @@ function renderSettings(data) {
   showAccount();
   clearPending = false;
   for (const input of inputs) {
-    if (input.type === "checkbox") input.checked = savedConfig[input.name];
+    if (input.name === "command_aliases") input.value = (savedConfig.command_aliases ?? []).join("、");
+    else if (input.type === "checkbox") input.checked = savedConfig[input.name];
     else input.value = savedConfig[input.name];
   }
   keyInput.value = "";

@@ -94,7 +94,11 @@
           </section>
 
           <section class="panel catalog" aria-labelledby="catalog-heading">
-            <h2 id="catalog-heading">随机与图鉴</h2>
+            <h2 id="catalog-heading">指令与图鉴</h2>
+            <label class="field-label" for="command-aliases">指令别名前缀</label>
+            <input id="command-aliases" name="command_aliases" type="text" maxlength="360"
+                   autocomplete="off" spellcheck="false" placeholder="趴、派对" aria-describedby="aliases-hint">
+            <p id="aliases-hint" class="hint">用逗号或空格分隔，例如“趴、派对”可触发“趴帮助”和“派对帮助”。清空保留内置指令。</p>
             <div class="row">
               <label for="image-output">
                 <span>图片输出</span>

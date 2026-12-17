@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from .command_aliases import prefixes
 from .astral_api import normalize_api_key, normalize_base_url
 from .dashboard import Dashboard
 from .draft import overrides
@@ -24,6 +25,8 @@ def validate_changes(payload):
             value = normalize_api_key(value)
         elif key == "api_base_url":
             value = normalize_base_url(value)
+        elif key == "command_aliases":
+            value = prefixes(value)
         elif key == "role_overrides":
             roles = overrides(value, strict=True)
             value = [f"{cid}:{role}" for cid, role in roles.items()]

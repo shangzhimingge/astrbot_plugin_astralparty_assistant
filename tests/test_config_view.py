@@ -278,3 +278,56 @@ def test_new_character_manual_role_survives_score_sync(dashboard):
         assert catalog.characters()[-1]["roles"] == ["attack"]
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("value", ["趴", [None], [""], ["星 趴"], ["/ap"], ["a.*"], ["a" * 17], ["a"] * 21])
+def test_invalid_command_aliases(value):
+    with pytest.raises(ValueError):
+        settings.validate_changes({"command_aliases": value})
+
+
+def test_aliases_save_reload_clear_and_keep_filter_permissions(dashboard, monkeypatch):
+    plugin, call, _ = dashboard
+
+    class Command:
+        def __init__(self, name, *aliases):
+            self.command_name = name
+            self.alias = set(aliases)
+            self._cmpl_cmd_names = [name, *aliases]
+
+    help_cmd = Command("星趴帮助", "趴帮助")
+    login = Command("星趴登录", "星趴其他端登录", "趴登录")
+    update = Command("星趴更新")
+    queue = Command("趴等车", "星趴等车")
+    uid = Command("UID", "uid", "星趴UID")
+    other = Command("派对更新")
+    permission = object()
+    handlers = [SimpleNamespace(handler_module_path=type(plugin).__module__, event_filters=[cmd])
+                for cmd in (help_cmd, login, update, queue, uid)]
+    handlers[2].event_filters.insert(0, permission)
+    handlers.append(SimpleNamespace(handler_module_path="elsewhere", event_filters=[other]))
+    monkeypatch.setitem(sys.modules, "astrbot.core.star.filter.command", SimpleNamespace(CommandFilter=Command))
+    monkeypatch.setitem(sys.modules, "astrbot.core.star.star_handler", SimpleNamespace(star_handlers_registry=handlers))
+
+    async def exercise():
+        assert (await call())["config"]["command_aliases"] == ["趴"]
+        plugin._sync_aliases()
+        assert "趴更新" in update.alias
+        response = await call({"command_aliases": [" 派对 ", "星宝", "派对", "星趴"]})
+        assert response["config"]["command_aliases"] == ["派对", "星宝"]
+        assert help_cmd.alias == {"趴帮助", "派对帮助", "星宝帮助"}
+        assert "星宝其他端登录" in login.alias and "派对等车" in queue.alias
+        assert "星宝UID" in uid.alias and "uid" in uid.alias
+        assert update.alias == {"星宝更新"} and not other.alias
+        assert handlers[2].event_filters == [permission, update]
+        assert help_cmd._cmpl_cmd_names is None
+        restored = json.loads(plugin.config.path.read_text(encoding="utf8"))
+        assert restored["command_aliases"] == ["派对", "星宝"]
+        plugin._sync_aliases()
+        assert "派对帮助" in help_cmd.alias
+        await call({"command_aliases": []})
+        assert help_cmd.alias == {"趴帮助"} and not update.alias
+        assert login.alias == {"星趴其他端登录", "趴登录"}
+        assert (await call())["config"]["command_aliases"] == []
+
+    asyncio.run(exercise())
