@@ -346,13 +346,30 @@ def account_profile(data):
     return str(uid), clean(first(account, "nick")), player
 
 
+def friend_is_online(row):
+    online = first(row, "isOnline")
+    return online is True or (online is not False and bool(number(first(row, "roomId", "room_id"))))
+
+
+def friend_sort_key(row, now):
+    """Online first, then descending exact logout time; ties retain API order."""
+    if friend_is_online(row):
+        return (0, 0)
+    if first(row, "isOnline") is False:
+        stamp = _offline_seconds(first(row, "offlineTime"), now)
+        if stamp is not None:
+            return (1, -stamp)
+        return (3, 0)
+    return (2, 0)
+
+
 def friend_status(row, now):
     """Use offlineTime only for explicitly offline friends; it is not a login time."""
     if first(row, "isOnline") is not False:
         return offline_status(row)
     stamp = _offline_seconds(first(row, "offlineTime"), now)
     if stamp is None:
-        return "离线 · 下线时间未知"
+        return "离线 · 暂无记录"
     elapsed = now - stamp
     for seconds, unit in ((86400, "天"), (3600, "小时"), (60, "分钟")):
         if elapsed >= seconds:

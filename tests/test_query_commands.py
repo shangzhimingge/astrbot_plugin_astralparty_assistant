@@ -812,11 +812,11 @@ def test_friend_offline_times_in_report(plugin, monkeypatch):
         {"playerId": "13", "isOnline": True, "roomId": "123", "offlineTime": "-1"},
     ]})
     report = asyncio.run(query.friends(QQEvent(), []))
-    assert report.items == report.fallback
-    labels = [status.split(" · ", 1)[1] for _, status in report.items]
-    assert labels[:4] == ["刚刚下线", "1 分钟前下线", "2 小时前下线", "3 天前下线"]
-    assert labels[4:10] == ["离线 · 下线时间未知"] * 6
-    assert labels[10:] == ["10 分钟前下线", "在线", "在房间"]
+    assert report.fallback == [(name, f"UID {uid} · {status}") for name, uid, status, _ in report.items]
+    labels = [status for _, _, status, _ in report.items]
+    assert labels[:2] == ["在线", "在房间"]
+    assert labels[2:7] == ["刚刚下线", "1 分钟前下线", "10 分钟前下线", "2 小时前下线", "3 天前下线"]
+    assert labels[7:] == ["离线 · 暂无记录"] * 6
 
 
 def test_offline_diagnostic_only_counts_offline_anomalies(plugin):
@@ -850,3 +850,28 @@ def test_offline_diagnostic_shape_only(plugin):
         assert label in result
     assert all(value not in result for value in raw + ["statusUnknown", "secret", "84723"])
     assert len(result) < 1200
+
+
+def test_friend_order_across_pages_uses_exact_timestamps(plugin, monkeypatch):
+    query = plugin.query
+    now = 1799999999
+    monkeypatch.setattr(sys.modules[type(query).__module__], "time", SimpleNamespace(time=lambda: now))
+    query.store.verify("qq:12345678", "1234567")
+    query.api.friends = AsyncMock(side_effect=[
+        {"friends": [
+            {"playerId": 1, "isOnline": False, "offlineTime": "-1"},
+            {"playerId": 2, "isOnline": False, "offlineTime": str(now - 3690)},
+            {"playerId": 3, "isOnline": True, "isBusy": True},
+        ], "isEnd": False},
+        {"friends": [
+            {"playerId": 4, "isOnline": False, "offlineTime": str(now - 3610)},
+            {"playerId": 5, "isOnline": True, "roomId": 23, "playerCount": 4},
+            {"playerId": 6, "isOnline": False, "offlineTime": str(now - 3610)},
+            {"playerId": 7, "isOnline": False},
+        ], "isEnd": True},
+    ])
+    report = asyncio.run(query.friends(QQEvent(), []))
+    assert [row[1] for row in report.items] == [3, 5, 4, 6, 2, 1, 7]
+    assert "在线 2 人" in report.subtitle
+    assert report.items[1][2:] == ("在房间 · 4 人", True)
+    assert report.items[-1][2:] == ("离线 · 暂无记录", False)

@@ -245,16 +245,18 @@ def draw_scores(font, report):
 
 
 def draw_friends(font, report):
-    columns = 2 if len(report.items) > 8 else 1
-    width = 502 if columns == 2 else 664
-    page = Canvas(font, 56 + columns * width + (columns - 1) * 20,
-                  260 + ceil(len(report.items) / columns) * 106, report.title, report.subtitle)
-    for i, (name, status) in enumerate(report.items):
-        x, y = 28 + (i % columns) * (width + 20), 202 + (i // columns) * 106
-        page.box(x, y, width, 94)
-        page.text(x + 22, y + 46, f"{i + 1:02}", 24, ROSE, 59, "lm", True)
-        page.text(x + 88, y + 28, name, 27, INK, width - 108, "lm", True)
-        page.text(x + 88, y + 66, status, 22, GRAY, width - 108, "lm")
+    columns, width, gap, pitch = 4, 432, 16, 152
+    page = Canvas(font, 56 + columns * width + (columns - 1) * gap,
+                  260 + ceil(len(report.items) / columns) * pitch, report.title, report.subtitle)
+    for i, (name, uid, status, online) in enumerate(report.items):
+        x, y = 28 + (i % columns) * (width + gap), 202 + (i // columns) * pitch
+        page.box(x, y, width, pitch - gap, "#F2FBF7" if online else WHITE, "#9ADBC1" if online else LINE)
+        color = "#087956" if online else GRAY
+        page.text(x + 20, y + 31, f"{i + 1:02}", 24, color if online else ROSE, 53, "lm", True)
+        page.text(x + 80, y + 31, name, 28, INK, width - 100, "lm", True)
+        page.text(x + 80, y + 69, f"UID {uid}", 21, GRAY, width - 100)
+        page.pen.ellipse((x + 49, y + 99, x + 61, y + 111), fill=color if online else "#B9C4D6")
+        page.text(x + 80, y + 105, status, 24, color, width - 100, "lm", online)
     return page
 
 

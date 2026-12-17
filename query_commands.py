@@ -19,7 +19,8 @@ from .query_models import (METRICS, account_profile, clean, contribution_scores,
                            has_pve_potential, merge_match, number, offline_status, player_display,
                            player_info, player_rows,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
-                           room_players, score_diagnostic, friend_diagnostic, friend_status, time_label)
+                           room_players, score_diagnostic, friend_diagnostic, friend_is_online,
+                           friend_sort_key, friend_status, time_label)
 from .query_store import QueryStore
 from .replay import ReplayClient, ReplayError
 
@@ -1024,7 +1025,6 @@ class QueryCommands:
                 break
             before = len(rows)
             truncated = False
-            now = int(time.time())
             for item in friends:
                 if not isinstance(item, dict):
                     continue
@@ -1036,8 +1036,7 @@ class QueryCommands:
                         truncated = True
                         break
                     seen.add(uid)
-                    rows.append((clean(first(row, "name", "nick"), f"UID {uid}"),
-                                 f"UID {uid} · {friend_status(row, now)}"))
+                    rows.append((uid, row))
             if truncated:
                 note = "最多显示 120 人" if args else f"前 120 人 · 续查 /星趴好友 {page}"
                 break
@@ -1053,7 +1052,18 @@ class QueryCommands:
             note = "前 12 页 · 续查 /星趴好友 13"
         if not rows:
             return "暂无好友" if not args else f"第 {start} 页暂无好友"
-        return Report("friends", "星趴好友状态", f"{note} · {len(rows)} 人", rows, rows)
+        now = int(time.time())
+        rows.sort(key=lambda pair: friend_sort_key(pair[1], now))
+        items = []
+        fallback = []
+        for uid, row in rows:
+            name = clean(first(row, "name", "nick"), f"UID {uid}")
+            status = friend_status(row, now)
+            online = friend_is_online(row)
+            items.append((name, uid, status, online))
+            fallback.append((name, f"UID {uid} · {status}"))
+        count = sum(online for _, _, _, online in items)
+        return Report("friends", "星趴好友状态", f"{note} · {len(items)} 人 · 在线 {count} 人", items, fallback)
 
     @staticmethod
     def guild_rows(data):

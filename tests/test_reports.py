@@ -142,6 +142,6 @@ def test_group_friends_single_image(plugin):
     assert send(plugin.friends, event) == ""
     assert [call.args for call in query.api.friends.await_args_list] == [
         ("qq:12345678", 1), ("qq:12345678", 2)]
-    assert len(sizes) == 1 and sizes[0][1] == (1080, 260 + 12 * 106)
+    assert len(sizes) == 1 and sizes[0][1] == (1832, 260 + 6 * 152)
     assert not Path(event.sent[0][1]).exists()
     assert "私聊" in send(plugin.watch_players, event, "好友")
