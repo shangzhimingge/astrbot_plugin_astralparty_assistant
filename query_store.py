@@ -204,6 +204,25 @@ class QueryStore:
             db.executemany("INSERT INTO role_count VALUES (?, ?, ?, ?, ?)",
                            [(actor, uid, role, name, games) for role, games in counts.items()])
 
+    def favorite_role(self, actor, uid):
+        with self.db() as db:
+            row = db.execute("SELECT role FROM role_count WHERE actor=? AND uid=? AND role<>'' AND games>0 "
+                             "ORDER BY games DESC, role LIMIT 1", (actor, uid)).fetchone()
+            return row[0] if row else None
+
+    def group_names(self, channel, uids):
+        if not uids:
+            return {}
+        marks = ",".join("?" for _ in uids)
+        with self.db() as db:
+            return dict(db.execute(f"""
+                SELECT r.uid, MIN(r.name) FROM role_count r
+                JOIN member m ON m.actor=r.actor
+                JOIN binding b ON b.actor=r.actor AND b.uid=r.uid
+                WHERE m.channel=? AND r.uid IN ({marks}) AND r.name NOT IN ('', '—')
+                GROUP BY r.uid
+            """, [channel, *uids]))
+
     def member_actors(self, uids, channel, *, weekly=False):
         """Resolve only unambiguous accounts inside the report's original scope."""
         if not uids:

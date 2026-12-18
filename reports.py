@@ -32,7 +32,7 @@ QUICK = [
         ("/星趴队伍 1辅3c", "指定定位组队"),
         ("/趴等车 加入", "四人到齐提醒发车")]),
     ("绑定 UID", "玩家查询", [
-        ("/UID 1234567", "绑定 UID 并查询注册时间"),
+        ("/UID 1234567", "绑定并查看玩家资料卡"),
         ("/星趴数据  ·  /星趴查公会", "玩家资料与公会信息"),
         ("/星趴战绩  ·  /星趴历史战绩", "最近十局与归档"),
         ("/星趴评分", "最近结束的一局，回放补齐七项"),
@@ -40,7 +40,7 @@ QUICK = [
         ("/星趴手牌", "查看进行中的合作对局")]),
     ("群聊或私聊", "个人登录", [
         ("/星趴登录", "扫码自动确认，未响应加“确认”"),
-        ("/星趴场次", "查看角色使用次数"),
+        ("/星趴场次", "查看场次和注册时间"),
         ("/星趴好友  ·  /星趴我的公会", "好友可在群内查，公会限私聊"),
         ("/星趴小镇 3", "私聊确认后执行三次")]),
     ("群内互动", "排行与关注", [
@@ -69,7 +69,7 @@ DETAIL = [
     ("03", "个人账号 · 登录后使用", [
         ("/星趴登录 [确认/退出]", "扫码自动确认，可在原会话手动确认"),
         ("/星趴其他端登录 [渠道]", "以授权页实际选项为准"),
-        ("/星趴场次", "更新场次和排行榜"),
+        ("/星趴场次", "显示注册时间并更新排行"),
         ("/星趴小镇 [1–10/确认]", "私聊，默认十次，需确认"),
         ("/星趴好友 [页码]  ·  /星趴我的公会", "好友群聊可查，公会限私聊"),
         ("/星趴好友 诊断", "私聊检查下线时间异常及字段格式")]),
@@ -165,10 +165,28 @@ def level_label(level, breakthrough):
     return f"Lv.{level}" + ("★" if breakthrough else "")
 
 
+def draw_profile(font, report):
+    page = Canvas(font, 960, 740, report.title, report.subtitle)
+    page.box(28, 202, 904, 132, "#FFF7FA", "#FFD5E1")
+    if report.role:
+        page.avatar(report.role, 103, 268, 44)
+    x = 174 if report.role else 60
+    page.text(x, 241, "常用角色", 23, GRAY, 240)
+    page.text(x, 291, report.items[0][1], 32, INK, 400, bold=True)
+    page.text(902, 268, report.footnote, 22, ROSE, 320, "rm")
+    for i, (key, value) in enumerate(report.items[1:]):
+        x, y = 28 + i%3*306, 352 + i//3*150
+        page.box(x, y, 292, 136)
+        page.text(x+146, y+38, key, 24, GRAY, 260, "mm")
+        page.text(x+146, y+91, value, 36, ROSE if i < 3 else INK, 266, "mm", True)
+    return page
+
+
 def draw_counts(font, report):
-    page = Canvas(font, 1180, 266+ceil(len(report.items)/5)*236, report.title, report.subtitle)
+    page = Canvas(font, 1180, 326+ceil(len(report.items)/5)*236, report.title, report.subtitle)
+    page.text(58, 220, report.footnote, 25, GRAY, 1060)
     for i, (key, name, count, level, stars, breakthrough) in enumerate(report.items):
-        x, y = 28+(i%5)*227, 202+(i//5)*236
+        x, y = 28+(i%5)*227, 262+(i//5)*236
         page.box(x,y,216,224)
         cx = x+108
         page.avatar(key,cx,y+60,43,"#F8C54E" if breakthrough else "#FFD1DD")
@@ -405,7 +423,7 @@ def draw_weekly(font, report):
 def render_report(report, folder, font_path=""):
     if len(report.items) > (120 if report.kind == "friends" else 100):
         raise ValueError("内容较多，改用分段文字。")
-    painter = {"guide":draw_guide,"counts":draw_counts,"matches":draw_matches,"ranks":draw_ranks,"ranking":draw_ranking,
+    painter = {"profile":draw_profile,"guide":draw_guide,"counts":draw_counts,"matches":draw_matches,"ranks":draw_ranks,"ranking":draw_ranking,
                "weekly":draw_weekly,"friends":draw_friends,"scores":draw_scores}
     return painter[report.kind](find_font(font_path),report).export(Path(folder))
 

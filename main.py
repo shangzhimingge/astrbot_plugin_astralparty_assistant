@@ -213,7 +213,7 @@ class MyPlugin(Star):
 
     @filter.command("UID", alias={'uid', '星趴UID'})
     async def uid_command(self, event: AstrMessageEvent, first: str = ""):
-        """绑定或查询游戏 UID，显示可获取的注册时间。"""
+        """绑定或查询游戏 UID，显示玩家资料卡。"""
         async for result in self.query.run(event, "UID", [v for v in [first] if v]):
             yield result
 

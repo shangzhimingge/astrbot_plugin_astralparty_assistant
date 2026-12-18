@@ -227,3 +227,19 @@ def test_member_avatar_url_validation():
     assert api.avatar_url("10001") is None
     assert api.avatar_url("qq:12345/path") is None
     assert api.avatar_url("openid:123456-" + "A"*32) == "https://thirdqq.qlogo.cn/qqapp/123456/" + "A"*32 + "/100"
+
+
+def test_uid_single_profile_image(plugin):
+    q = plugin.query
+    q.api.player = AsyncMock(return_value={"PlayerInfo": {"playerId": "1234567", "name": "示例",
+                                                         "lv": 29, "isOnline": False}})
+    q.api.display = AsyncMock(return_value={"showData": {"statistics": {
+        "fightCount": 886, "winFightCount": 717, "roleCardCount": 38,
+        "adornCount": 440, "likeCount": 1635, "favoriteHeroId": 122}}})
+    event = QQEvent()
+    sizes = capture(event)
+    assert send(plugin.uid_command, event, "?1234567") == ""
+    assert sizes == [("PNG", (960, 740))]
+    report = asyncio.run(q.uid(event, ["?1234567"]))
+    assert "离线" in report.subtitle and report.role == "122"
+    assert [v for _, v in report.items[1:]] == ["886", "717", "80.93%", "38", "440", "1635"]

@@ -59,7 +59,6 @@ def weekly_report(store, channel, now, previous=False):
     if not people:
         return f"本群{period}暂无已归档的对局。请已绑定群友发送 /星趴战绩，或由管理员开启自动归档。"
     tables = []
-    fallback = []
 
     def board(title, candidates, key, describe, empty):
         top = sorted(candidates, key=key)[:5]
@@ -69,8 +68,7 @@ def weekly_report(store, channel, now, previous=False):
             name = p.name or f"UID {p.uid}"
             rows.append((name, detail, value, p.uid))
         tables.append((title, rows, empty))
-        fallback.append((title, "\n".join(f"{i}. {name} · {value} · {detail}"
-                                         for i, (name, detail, value, _) in enumerate(rows, 1)) or empty))
+
 
     users = list(people.values())
     board("肝帝榜（对局场次）", users, lambda p: (-p.games, -p.wins, p.uid),
@@ -85,7 +83,20 @@ def weekly_report(store, channel, now, previous=False):
           lambda p: (f"共 {p.games} 局 · 拔线率 {percent(p.quits / p.games)}", f"{p.quits} 次"),
           "暂无主动放弃记录")
     dates = f"{monday:%m-%d} ~ {end - timedelta(days=1):%m-%d}"
-    return Report("weekly", f"本群{period}战报 · {dates}",
-                  f"活跃群友 {len(users)} 人  ·  累计录得 {sum(p.games for p in users)} 人次对局",
-                  tables, fallback, "北京时间周一至周日 · 本群已绑定 UID 的去重归档 · 星币按结算余额，主动放弃计为拔线",
-                  channel=channel)
+    report = Report("weekly", f"本群{period}战报 · {dates}",
+                    f"活跃群友 {len(users)} 人  ·  累计录得 {sum(p.games for p in users)} 人次对局",
+                    tables, [], "北京时间周一至周日 · 本群已绑定 UID 的去重归档 · 星币按结算余额，主动放弃计为拔线",
+                    channel=channel)
+    fill_weekly_names(report, {})
+    return report
+
+
+def fill_weekly_names(report, names):
+    report.fallback.clear()
+    for title, rows, empty in report.items:
+        for i, (name, detail, value, uid) in enumerate(rows):
+            if name == f"UID {uid}" and uid in names:
+                rows[i] = (names[uid], detail, value, uid)
+        report.fallback.append((title, "\n".join(
+            f"{i}. {name} · {value} · {detail}"
+            for i, (name, detail, value, _) in enumerate(rows, 1)) or empty))

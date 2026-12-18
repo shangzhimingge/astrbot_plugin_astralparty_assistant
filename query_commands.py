@@ -22,7 +22,7 @@ from .query_models import (METRICS, account_profile, clean, contribution_scores,
                            room_players, score_diagnostic, friend_diagnostic, friend_is_online,
                            friend_sort_key, time_label)
 from .query_store import QueryStore
-from .weekly import weekly_report
+from .weekly import weekly_report, fill_weekly_names
 from .member_avatars import MemberAvatars
 from .friends import enrich_friends, friend_lines
 from .replay import ReplayClient, ReplayError
@@ -69,7 +69,7 @@ UID 绑定｜/UID <游戏UID>　/UID 解绑
 场次排行｜/星趴排行 本群各角色前三　/星趴总排行 本机器人总场次
 
 单项抽取：/星趴角色　/星趴地图 [模式]　/星趴队伍 2辅2c
-资料：/uid?<游戏UID> 仅查（含注册时间）　/星趴数据 [UID/@]
+资料：/uid?<游戏UID> 仅查玩家资料卡　/星趴数据 [UID/@]
 对局：/星趴历史战绩 [UID/@] [页 N]
 评分：/星趴评分 查最近结束的一局，自动从回放补齐七项统计，贡献评分按队内占比计算；/星趴评分 1 查战绩图中编号 1（0–9）
 私聊诊断：/星趴评分 诊断 [0–9/实时]　/星趴好友 诊断
@@ -274,6 +274,8 @@ class QueryCommands:
                 if path:
                     with suppress(OSError):
                         Path(path).unlink(missing_ok=True)
+        if report and report.kind == "counts":
+            subtitle += "\n" + report.footnote
         text = "\n".join([title, subtitle] + [f"{label}\n{value}" for label, value in rows])
         for i in range(0, len(text), 1200):
             yield event.plain_result(text[i:i + 1200])
@@ -295,29 +297,54 @@ class QueryCommands:
                 p = player_info(await self.api.player(self.bot_id, uid), uid)
             except ApiError:
                 p = {}
-            return f"当前绑定 UID {uid}。\n注册时间：{await self.registration_label(uid, p)}"
-        if len(args) != 1:
-            raise ValueError("用法：/UID 游戏UID 或 /uid?游戏UID。")
-        query_only = args[0].startswith("?")
-        uid = required_uid(args[0].lstrip("?") if query_only else args[0])
-        p = player_info(await self.api.player(self.bot_id, uid), uid)
-        result = f"{clean(first(p, 'name'))} · UID {uid}\n等级 {clean(first(p, 'lv'))} · {offline_status(p)}"
-        result += f"\n注册时间：{await self.registration_label(uid, p)}"
-        if query_only:
-            return result
-        self.store.bind(actor, uid, channel)
-        return "已保存查询绑定。\n" + result
+            action = "当前绑定"
+        else:
+            if len(args) != 1:
+                raise ValueError("用法：/UID 游戏UID 或 /uid?游戏UID。")
+            query_only = args[0].startswith("?")
+            uid = required_uid(args[0].lstrip("?") if query_only else args[0])
+            p = player_info(await self.api.player(self.bot_id, uid), uid)
+            action = "仅查询" if query_only else "已保存查询绑定"
+            if not query_only:
+                self.store.bind(actor, uid, channel)
 
-    async def registration_label(self, uid, profile):
-        value = registration_time(uid, profile)
-        if not value:
-            # A UID lookup must not trigger game-login or kick a running client.
-            try:
-                raw = await asyncio.wait_for(self.api.display(self.bot_id, uid), timeout=5)
-                value = registration_time(uid, player_display(raw, uid))
-            except (ApiError, asyncio.TimeoutError):
-                return "暂未获取（名片查询失败）"
-        return f"{value}（北京时间）" if value else "接口未返回有效时间"
+        # Public card only: querying a UID must never force a game login.
+        display = {}
+        try:
+            raw = await asyncio.wait_for(self.api.display(self.bot_id, uid), timeout=5)
+            display = player_display(raw, uid)
+        except (ApiError, asyncio.TimeoutError):
+            action += " · 名片查询失败"
+        stats = first(display, "statistic", "statistics", "playerStatistics", default={})
+
+        def metric(*keys):
+            return next((n for src in (stats, display, p) for key in keys
+                         if (n := number(first(src, key))) is not None), None)
+
+        total = metric("fightCount", "totalFightCount")
+        wins = metric("winFightCount", "winCount")
+        rate = f"{wins / total:.2%}" if total and wins is not None and wins <= total else "—"
+        role = metric("favoriteHeroId", "commonHeroId", "mostUsedHeroId", "mostFightHeroId",
+                      "favoriteRoleId", "commonRoleId", "mostUsedRoleId", "mostFightRoleId")
+        if not role:
+            with suppress(ApiError):
+                counts = role_fight_counts(first(display, "roleCard", default=p.get("roleCard")))
+                if any(counts.values()):
+                    role = max(counts, key=counts.get)
+        if not role:
+            role = self.store.favorite_role(actor, uid)
+        name = clean(first(p, "name", "nick"), clean(first(display, "name", "nick"), "星趴玩家"))
+        status = offline_status({**display, **p})
+        fields = [
+            ("常用角色", self.hero_name(role)), ("总局数", clean(total)),
+            ("胜场", clean(wins)), ("胜率", rate),
+            ("角色数", clean(metric("roleCardCount", "roleCount", "heroCount"))),
+            ("装扮数", clean(metric("adornCount", "decorationCount", "skinCount"))),
+            ("点赞数", clean(metric("likeCount", "praiseCount", "likeNum", "thumbUpCount"))),
+        ]
+        subtitle = f"UID {uid} · Lv.{clean(metric('lv', 'level', 'playerLevel'))} · {status}"
+        return Report("profile", name, subtitle, fields, [("查询状态", action), *fields],
+                      action, role=str(role) if role else None)
 
     async def overview(self, event, args):
         uid = self.target(event, args)
@@ -904,7 +931,8 @@ class QueryCommands:
         if not uid:
             raise ValueError("请先私聊 /星趴登录 并确认授权。")
         self.pending.pop(("town", actor), None)
-        returning_uid, name, player = account_profile(await self.api.login(actor))
+        login = await self.api.login(actor)
+        returning_uid, name, player = account_profile(login)
         if returning_uid != uid:
             raise ApiError("登录账号已变更，请重新完成确认。")
         counts = self.save_counts(actor, uid, name, player)
@@ -926,7 +954,23 @@ class QueryCommands:
         level = number(first(player, "lv", "level"))
         label = name + (f"  Lv.{level}" if level is not None else "")
         subtitle = f"UID {uid} · 角色场次合计 {sum(counts.values())} · {len(grid)} 名角色"
-        return Report("counts", "角色场次  /  " + label, subtitle, grid, rows)
+        registered = registration_time(uid, login["account"], player, player.get("showPlayer"), login.get("baseInfo"))
+
+        async def public_time():
+            for fetch, parse in ((self.api.player, player_info), (self.api.display, player_display)):
+                try:
+                    data = parse(await fetch(self.bot_id, uid), uid)
+                    if value := registration_time(uid, data):
+                        return value
+                except ApiError:
+                    continue
+
+        if not registered:
+            with suppress(asyncio.TimeoutError):
+                registered = await asyncio.wait_for(public_time(), timeout=5)
+        stamp = f"{registered}（北京时间）" if registered else "接口未返回有效时间"
+        return Report("counts", "角色场次  /  " + label, subtitle, grid, rows,
+                      "注册时间：" + stamp)
 
     async def town(self, event, args):
         require_private(event)
@@ -1177,7 +1221,27 @@ class QueryCommands:
         channel = require_group(event)
         if args not in ([], ["本周"], ["上周"]):
             raise ValueError("用法：/星趴战报 [本周/上周]（同 /星趴群战报）")
-        return await asyncio.to_thread(weekly_report, self.store, channel, now_cst(), args == ["上周"])
+        report = await asyncio.to_thread(weekly_report, self.store, channel, now_cst(), args == ["上周"])
+        if isinstance(report, Report):
+            missing = {uid for _, rows, _ in report.items for name, _, _, uid in rows
+                       if name == f"UID {uid}"}
+            names = self.store.group_names(channel, missing)
+
+            async def lookup():
+                for uid in sorted(missing - names.keys()):
+                    try:
+                        profile = player_info(await self.api.player(self.bot_id, uid), uid)
+                        name = clean(first(profile, "name", "nick"), "")
+                        if name:
+                            names[uid] = name
+                    except ApiError:
+                        continue
+
+            if missing:
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(lookup(), 5)
+                fill_weekly_names(report, names)
+        return report
 
     async def group_watch(self, event, args):
         channel = require_group(event)

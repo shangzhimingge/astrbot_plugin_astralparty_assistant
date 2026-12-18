@@ -557,7 +557,8 @@ def recent_matches(display, hero_name, uid, map_names=None):
         name = clean(first(display, "name", "nick"), "")
         level = number(first(display, "lv", "level", "playerLevel"))
         if name:
-            normalized[0]["owner"] = name
+            for record in normalized:
+                record["owner"] = name
         if level is not None:
             normalized[0]["owner_level"] = level
         if isinstance(display.get("isOnline"), bool):
