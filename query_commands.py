@@ -23,6 +23,7 @@ from .query_models import (METRICS, account_profile, clean, contribution_scores,
                            friend_sort_key, time_label)
 from .query_store import QueryStore
 from .weekly import weekly_report
+from .member_avatars import MemberAvatars
 from .friends import enrich_friends, friend_lines
 from .replay import ReplayClient, ReplayError
 
@@ -169,6 +170,7 @@ class QueryCommands:
         self.queue = {}
         self.group_scans = {}
         self.friend_profiles = {}
+        self.member_avatars = MemberAvatars()
         self.archiver = None
         self.card_names = {}
         self.map_names = {}
@@ -259,6 +261,8 @@ class QueryCommands:
         if self.config.get("image_output", True):
             path = None
             try:
+                if report:
+                    await self.member_avatars.populate(report, event, self.store)
                 renderer, args = (render_report, (report,)) if report else (render_query_card, (title, subtitle, rows))
                 path = await asyncio.to_thread(renderer, *args,
                                                self.data_dir / "renders", self.config.get("font_path", ""))
@@ -952,7 +956,7 @@ class QueryCommands:
             items = [(key, self.hero_name(key), podiums.get(key, [])) for key in ids]
             fallback = [(hero, "  /  ".join(f"{name} {games} 场" for _, name, games in top))
                         for _, hero, top in items if top]
-            return Report("ranks", scope + "全角色排行", f"共 {len(items)} 个角色 · 各展示前 3 名", items, fallback)
+            return Report("ranks", scope + "全角色排行", f"共 {len(items)} 个角色 · 各展示前 3 名", items, fallback, channel=channel)
         role = None
         if args and args != ["总场次"]:
             role = next((c["id"] for c in self.catalog.data["characters"]
@@ -960,11 +964,14 @@ class QueryCommands:
             if role is None:
                 raise ValueError("找不到这个角色。")
         self.store.touch(self.actor(event), channel)
+        items = self.store.ranking(channel, role)
         rows = [(f"{i}. {name}", f"{count} 场 · UID {uid}")
-                for i, (uid, name, count) in enumerate(self.store.ranking(channel, role), start=1)]
-        title = f"星趴{scope}排行" if role else f"{scope}总场次排行"
-        metric = self.hero_name(role) if role else "全部角色场次合计 · 前 20 名"
-        return title, metric, rows or [("暂无场次", "登录用户查询场次后会收录到排行。")]
+                for i, (uid, name, count) in enumerate(items, start=1)]
+        title = f"{self.hero_name(role)} · 场次排行" if role else f"{scope}总场次排行"
+        metric = f"{scope} · 前 20 名" if role else "全部角色场次合计 · 前 20 名"
+        if not items:
+            return title, metric, [("暂无场次", "登录用户查询场次后会收录到排行。")]
+        return Report("ranking", title, metric, items, rows, channel=channel, role=role)
 
     async def total_board(self, event, args):
         return await self.leaderboard(event, args, global_board=True)

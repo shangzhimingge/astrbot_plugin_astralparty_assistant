@@ -204,6 +204,23 @@ class QueryStore:
             db.executemany("INSERT INTO role_count VALUES (?, ?, ?, ?, ?)",
                            [(actor, uid, role, name, games) for role, games in counts.items()])
 
+    def member_actors(self, uids, channel, *, weekly=False):
+        """Resolve only unambiguous accounts inside the report's original scope."""
+        if not uids:
+            return {}
+        # Weekly data follows UID bindings. Rankings follow verified role-count owners.
+        source = "binding" if weekly else "role_count"
+        marks = ",".join("?" for _ in uids)
+        sql = f"""
+            SELECT a.uid, MIN(a.actor) FROM {source} a
+            WHERE a.uid IN ({marks}) AND (? = '' OR EXISTS (
+                SELECT 1 FROM member m WHERE m.channel=? AND m.actor=a.actor
+            ))
+            GROUP BY a.uid HAVING COUNT(DISTINCT a.actor)=1
+        """
+        with self.db() as db:
+            return dict(db.execute(sql, [*uids, channel, channel]))
+
     def ranking(self, channel="", role=None):
         filters, args = ["r.role=?"], [role or ""]
         if channel:

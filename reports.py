@@ -1,5 +1,5 @@
 """Locally rendered command guides and structured game reports."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import ceil, cos, pi, sin
 from pathlib import Path
 
@@ -19,6 +19,10 @@ class Report:
     items: list
     fallback: list
     footnote: str = ""
+    channel: str = ""
+    role: str | None = None
+    photos: dict = field(default_factory=dict, repr=False)
+    cards: dict = field(default_factory=dict, repr=False)
 
 
 QUICK = [
@@ -96,6 +100,18 @@ class Canvas(Sheet):
                 r = 10 if j % 2 == 0 else 5
                 points.append((x+10+i*21+r*cos(angle),y+r*sin(angle)))
             self.pen.polygon(points,fill="#FFCF46",outline="#85520B")
+
+    def portrait(self, report, uid, name, cx, cy, radius):
+        image = report.photos.get(uid)
+        if image is None:
+            self.pen.ellipse((cx-radius, cy-radius, cx+radius, cy+radius), fill="#FCEAF1")
+            self.text(cx, cy, name[:1] or "?", radius, ROSE, radius*2, "mm", True)
+            return
+        size = radius * 2
+        tile = ImageOps.fit(image, (size, size), method=Image.Resampling.LANCZOS)
+        mask = Image.new("L", tile.size)
+        ImageDraw.Draw(mask).ellipse((0, 0, size-1, size-1), fill=255)
+        self.image.paste(tile, (cx-radius, cy-radius), mask)
 
     def avatar(self, key, cx, cy, radius, ring="#FFCCD9"):
         for r, color in [(radius+5, ring), (radius+2, WHITE), (radius, PAPER)]:
@@ -197,27 +213,70 @@ def draw_matches(font, report):
     return page
 
 
+def _rank_line(page, report, x, cy, width, position, row, peak):
+    uid, name, games = row
+    wide = width > 500
+    radius = 40 if wide else 31
+    color = ("#EC274F", "#247FCB", "#008B72")[position] if position < 3 else GRAY
+    if position < 3:
+        medal = ("#FFCD49", "#D4DFEF", "#F8AE7C")[position]
+        for sign in (-1, 1):
+            page.pen.polygon([(x+40, cy+4), (x+40+sign*19, cy-21),
+                              (x+40+sign*6, cy-21), (x+40-sign*7, cy+4)], fill=color)
+        page.pen.ellipse((x+25, cy-9, x+55, cy+21), fill=medal, outline=INK, width=2)
+        page.text(x+40, cy+6, position+1, 17, INK, 28, "mm", True)
+    else:
+        page.text(x+40, cy, position+1, 23, GRAY, 50, "mm", True)
+    page.portrait(report, uid, name, x+78+radius, cy, radius)
+    left = x+94+2*radius
+    right = x+width-22
+    value = f"{games}场"
+    size = 32 if wide else 20
+    value_width = max(148 if wide else 96, int(page.face(size).getlength(value))+4)
+    bar = right-value_width-14
+    available = bar-left-(190 if wide else 14)
+    card = report.cards.get(uid)
+    step = 29 if wide else 21
+    top = cy-step if card else cy-step//2
+    page.text(left, top, name, 29 if wide else 21, INK, available, "lm", True)
+    page.text(left, top+step, uid, 22 if wide else 17, GRAY, available)
+    if card:
+        page.text(left, top+step*2, "@"+card, 21 if wide else 16, GRAY, available)
+    if wide:
+        page.pen.rounded_rectangle((bar-166, cy-7, bar, cy+7), 7, fill="#FDECF2")
+        if games:
+            page.pen.rounded_rectangle((bar-166, cy-7, bar-166+max(14, int(166*games/peak)), cy+7),
+                                       7, fill=color)
+    else:
+        page.pen.rounded_rectangle((bar, cy-13, bar+10, cy+13), 5, fill=color)
+    page.text(right, cy, value, size, color, value_width, "rm", True)
+
+
 def draw_ranks(font, report):
-    page = Canvas(font, 1440, 256+ceil(len(report.items)/3)*340, report.title, report.subtitle)
-    for i,(key,hero,rows) in enumerate(report.items):
-        x,y = 28+(i%3)*466,202+(i//3)*340
-        page.box(x,y,452,324)
-        page.avatar(key,x+52,y+49,27)
-        page.text(x+102,y+49,hero,30,INK,324,bold=True)
-        page.pen.line((x+22,y+96,x+430,y+96),fill="#FFD1DE",width=3)
-        for j,(uid,name,games) in enumerate(rows):
-            line = y+139+j*69
-            color = ("#C43362","#3265B1","#117968")[j]
-            medal = ("#FFCD49", "#D4DFEF", "#F8AE7C")[j]
-            page.pen.polygon([(x+19,line-24),(x+33,line-24),(x+46,line),(x+32,line)],fill=color)
-            page.pen.polygon([(x+45,line-24),(x+59,line-24),(x+46,line),(x+32,line)],fill=color)
-            page.pen.ellipse((x+22,line-12,x+56,line+22),fill=medal,outline=INK,width=2)
-            page.text(x+39,line+5,str(j+1),19,INK,32,"mm",True)
-            page.text(x+77,line-12,name,23,INK,225,bold=True)
-            page.text(x+77,line+16,"UID "+uid,19,GRAY,230)
-            page.text(x+430,line,f"{games} 场",24,color,115,"rm",True)
+    page = Canvas(font, 1440, 256+ceil(len(report.items)/3)*360, report.title, report.subtitle)
+    for i, (key, hero, rows) in enumerate(report.items):
+        x, y = 28+(i%3)*466, 202+(i//3)*360
+        page.box(x, y, 452, 344)
+        page.avatar(key, x+47, y+43, 23)
+        page.text(x+88, y+43, hero, 29, INK, 340, bold=True)
+        page.pen.line((x+22, y+83, x+430, y+83), fill="#FFD1DE", width=2)
+        for j, row in enumerate(rows):
+            _rank_line(page, report, x, y+129+j*82, 452, j, row, rows[0][2])
         if not rows:
-            page.text(x+226,y+203,"暂无场次",24,GRAY,300,"mm")
+            page.text(x+226, y+203, "暂无场次", 24, GRAY, 300, "mm")
+    return page
+
+
+def draw_ranking(font, report):
+    page = Canvas(font, 1040, 288+len(report.items)*116, report.title, report.subtitle)
+    if report.role:
+        page.avatar(report.role, 922, 103, 52)
+    page.box(28, 202, 984, 24+len(report.items)*116)
+    for j, row in enumerate(report.items):
+        cy = 272+j*116
+        if j:
+            page.pen.line((56, cy-58, 984, cy-58), fill="#FCE0E9", width=2)
+        _rank_line(page, report, 28, cy, 984, j, row, max(1, report.items[0][2]))
     return page
 
 
@@ -327,18 +386,14 @@ def draw_weekly(font, report):
         pen.line((x+36, y+98, x+776, y+98), fill=LINE, width=2)
         if not rows:
             page.text(x+406, y+316, empty, 27, GRAY, 700, "mm")
-        for i, (name, detail, value, icon) in enumerate(rows):
+        for i, (name, detail, value, uid) in enumerate(rows):
             cy = y+160+i*104
             if i:
                 pen.line((x+36, cy-50, x+776, cy-50), fill=LINE, width=1)
             fill, edge = medals[i] if i < 3 else ("#F7F9FC", LINE)
             pen.rounded_rectangle((x+36, cy-24, x+84, cy+24), 15, fill=fill, outline=edge, width=2)
             page.text(x+60, cy, i+1, 25, ink if not i else GRAY, 40, "mm", True)
-            if icon:
-                page.avatar(icon, x+134, cy, 30, edge)
-            else:
-                pen.ellipse((x+103, cy-31, x+165, cy+31), fill=fill, outline=edge, width=2)
-                page.text(x+134, cy, name[:1], 26, INK, 48, "mm")
+            page.portrait(report, uid, name, x+134, cy, 32)
             page.text(x+184, cy-15, name, 28, INK, 406, "lm", True)
             page.text(x+184, cy+24, detail, 23, GRAY, 420)
             page.text(x+776, cy, value, 33, ink, 174, "rm", True)
@@ -350,7 +405,7 @@ def draw_weekly(font, report):
 def render_report(report, folder, font_path=""):
     if len(report.items) > (120 if report.kind == "friends" else 100):
         raise ValueError("内容较多，改用分段文字。")
-    painter = {"guide":draw_guide,"counts":draw_counts,"matches":draw_matches,"ranks":draw_ranks,
+    painter = {"guide":draw_guide,"counts":draw_counts,"matches":draw_matches,"ranks":draw_ranks,"ranking":draw_ranking,
                "weekly":draw_weekly,"friends":draw_friends,"scores":draw_scores}
     return painter[report.kind](find_font(font_path),report).export(Path(folder))
 

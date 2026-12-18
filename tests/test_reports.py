@@ -1,5 +1,7 @@
 """Exercise structured report routing with synthetic game data and no live session."""
+import asyncio
 import importlib
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -18,6 +20,8 @@ def plugin(monkeypatch, tmp_path):
         font = reports.find_font()
     except OSError:
         font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    portraits = importlib.import_module(reports.__package__ + ".member_avatars")
+    monkeypatch.setattr(portraits, "download", AsyncMock(return_value=None))
     return load_plugin(monkeypatch, tmp_path, config={"font_path": font, "image_output": True})
 
 
@@ -157,3 +161,69 @@ def test_group_weekly_image(plugin):
     assert send(plugin.group_report, event) == ""
     assert sizes == [("PNG", (1800, 1680))]
     assert not Path(event.sent[0][1]).exists()
+
+
+def test_member_portraits_follow_scope_and_never_use_game_uid(plugin):
+    api = importlib.import_module(reports.__package__ + ".member_avatars")
+    q = plugin.query
+    event = QQEvent(group="98765")
+    event.bot = SimpleNamespace(call_action=AsyncMock(return_value=[
+        {"user_id": 12345678, "card": "测试名片"}, {"user_id": 87654321, "card": "其他人"},
+        {"user_id": 12345678, "card": "其他群名片", "group_id": 45678}]))
+    for actor, group in [("qq:12345678", "98765"), ("qq:87654321", "54321")]:
+        q.store.verify(actor, "10001")
+        q.store.touch(actor, "test-qq:" + group)
+        q.store.save_counts(actor, "10001", "星星", {"122": 17, "101": 8, "": 25})
+    color = (33, 99, 177)
+    api.download.return_value = Image.new("RGB", (100, 100), color)
+
+    async def run():
+        report = await q.leaderboard(event, ["122"])
+        await q.member_avatars.populate(report, event, q.store)
+        assert report.cards == {"10001": "测试名片"}
+        assert report.role == "122" and report.items == [("10001", "星星", 17)]
+        font = plugin.config["font_path"]
+        assert reports.draw_ranking(font, report).image.getpixel((146, 272)) == color
+        podium = await q.leaderboard(event, [])
+        await q.member_avatars.populate(podium, event, q.store)
+        assert reports.draw_ranks(font, podium).image.getpixel((137, 331)) == color
+        total = await q.total_board(event, [])
+        await q.member_avatars.populate(total, event, q.store)
+        assert not total.photos and not total.cards
+        q.store.match_save("10001", [{"time": int(reports.now_cst().timestamp()),
+            "replay": str(i), "rank": "已放弃", "hero_id": 122, "balance": 30} for i in range(3)])
+        weekly = await q.group_report(event, [])
+        await q.member_avatars.populate(weekly, event, q.store)
+        image = reports.draw_weekly(font, weekly).image
+        for point in ((206, 432), (1050, 432), (206, 1116), (1050, 1116)):
+            assert image.getpixel(point) == color
+        api.download.assert_awaited_once()
+        assert "dst_uin=12345678&" in api.download.await_args.args[1]
+        assert event.bot.call_action.await_count == 2
+        q.store.touch("qq:87654321", "test-qq:98765")
+        assert not q.store.member_actors(["10001"], "test-qq:98765", weekly=True)
+
+    asyncio.run(run())
+
+
+def test_role_ranking_one_image_on_download_failure(plugin):
+    api = importlib.import_module(reports.__package__ + ".member_avatars")
+    api.download.side_effect = asyncio.TimeoutError()
+    event = QQEvent()
+    sizes = capture(event)
+    for n in range(21):
+        actor, uid = f"qq:{12345678+n}", str(10001+n)
+        plugin.query.store.verify(actor, uid)
+        plugin.query.store.touch(actor, "test-qq:group-a")
+        plugin.query.store.save_counts(actor, uid, "玩家" * 30, {"122": 10000+n})
+    assert send(plugin.group_ranking, event, "122") == ""
+    assert sizes == [("PNG", (1040, 288+20*116))]
+    assert api.download.await_count == 20
+    assert not Path(event.sent[0][1]).exists()
+
+
+def test_member_avatar_url_validation():
+    api = importlib.import_module(reports.__package__ + ".member_avatars")
+    assert api.avatar_url("10001") is None
+    assert api.avatar_url("qq:12345/path") is None
+    assert api.avatar_url("openid:123456-" + "A"*32) == "https://thirdqq.qlogo.cn/qqapp/123456/" + "A"*32 + "/100"
