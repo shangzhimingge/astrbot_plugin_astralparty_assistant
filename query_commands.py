@@ -17,7 +17,7 @@ from .reports import Report, level_label, render_report, render_login
 from .library import now_cst
 from .query_models import (METRICS, account_profile, clean, contribution_scores, detail_match, first,
                            has_pve_potential, merge_match, number, offline_status, player_display,
-                           player_info, player_rows, registration_time,
+                           player_info, player_rows, registration_time, profile_likes, like_diagnostic,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
                            room_players, score_diagnostic, friend_diagnostic, friend_is_online,
                            friend_sort_key, time_label)
@@ -280,8 +280,36 @@ class QueryCommands:
         for i in range(0, len(text), 1200):
             yield event.plain_result(text[i:i + 1200])
 
+    async def diagnose_likes(self, event, actor):
+        require_private(event)
+        uid = self.store.uid(actor)
+        if not uid:
+            return "请先发送 /UID 游戏UID 绑定后再诊断。"
+        lines = ["UID 点赞数诊断（脱敏，仅检查当前绑定）"]
+        profiles = [{}, {}]
+        sources = (("玩家资料", self.api.player, player_info), ("玩家名片", self.api.display, player_display))
+        for i, (label, fetch, parse) in enumerate(sources):
+            try:
+                raw = await asyncio.wait_for(fetch(self.bot_id, uid), 5)
+                profiles[i] = parse(raw, uid)
+            except asyncio.TimeoutError:
+                lines.append(label + "：查询超时")
+            except ApiError:
+                lines.append(label + "：查询失败或资料校验未通过")
+            else:
+                lines.append(label + "：" + like_diagnostic(raw))
+        if profile_likes(*profiles) is not None:
+            lines.append("结果：资料卡可读取点赞数。")
+        else:
+            if any("（有效整数）" in line for line in lines):
+                lines.append("发现整数候选，但字段名或位置未匹配玩家点赞计数。")
+            lines.append("结果：未读取到有效点赞数，显示 —，不代表 0。")
+        return "\n".join(lines)
+
     async def uid(self, event, args):
         actor, channel = self.actor(event), channel_of(event)
+        if args == ["诊断"]:
+            return await self.diagnose_likes(event, actor)
         if args == ["解绑"]:
             request = self.cancel_login(("login", actor, actor))
             if request:
@@ -340,7 +368,7 @@ class QueryCommands:
             ("胜场", clean(wins)), ("胜率", rate),
             ("角色数", clean(metric("roleCardCount", "roleCount", "heroCount"))),
             ("装扮数", clean(metric("adornCount", "decorationCount", "skinCount"))),
-            ("点赞数", clean(metric("likeCount", "praiseCount", "likeNum", "thumbUpCount"))),
+            ("点赞数", clean(profile_likes(p, display))),
         ]
         subtitle = f"UID {uid} · Lv.{clean(metric('lv', 'level', 'playerLevel'))} · {status}"
         return Report("profile", name, subtitle, fields, [("查询状态", action), *fields],

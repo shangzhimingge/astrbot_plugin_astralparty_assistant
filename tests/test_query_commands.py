@@ -1060,3 +1060,38 @@ def test_counts_registration_from_display(plugin):
     assert "2024-01-01 08:00:00" in send(plugin.player_fights, QQEvent())
     q.api.display.return_value = {"showData": {"playerId": 777777, "regTime": 1704067200}}
     assert "接口未返回有效时间" in send(plugin.player_fights, QQEvent())
+
+
+def test_uid_like_diagnostic_private_and_redacted(plugin):
+    q = plugin.query
+    q.api.player = AsyncMock(return_value=player(likeCount=-1, token="SECRET"))
+    q.api.display = AsyncMock(return_value={"showData": {"statistics": {"received_like_count": "1635"},
+                                                        "secretKey": {"likeNum": 56432}}})
+    event = QQEvent(group="")
+    assert "私聊" in send(plugin.uid_command, QQEvent(), "诊断")
+    assert "绑定" in send(plugin.uid_command, event, "诊断")
+    q.api.player.assert_not_awaited()
+    q.store.bind("qq:12345678", "1234567", "test-qq:group-a")
+    text = send(plugin.uid_command, event, "诊断")
+    assert "PlayerInfo.likeCount：int（非有效整数）" in text
+    assert "statistics.received_like_count：str（有效整数）" in text and "可读取" in text
+    for value in ("1234567", "示例玩家", "SECRET", "secretKey", "1635", "56432"):
+        assert value not in text
+    assert "点赞数\n1635" in send(plugin.uid_command, event)
+    assert q.store.uid("qq:12345678") == "1234567"
+
+
+def test_uid_like_diagnostic_partial_and_zero(plugin):
+    q = plugin.query
+    q.store.bind("qq:12345678", "1234567", "test-qq:group-a")
+    q.api.player = AsyncMock(return_value=player(statistics={"like_count": "0"}))
+    q.api.display = AsyncMock(side_effect=asyncio.TimeoutError())
+    event = QQEvent(group="")
+    assert "查询超时" in send(plugin.uid_command, event, "诊断")
+    assert "点赞数\n0" in send(plugin.uid_command, event)
+    q.api.player.return_value = player(isLiked=True, guild={"likeCount": 999})
+    q.api.display.side_effect = None
+    q.api.display.return_value = {"showData": {"playerId": "777777", "likeCount": 13}}
+    text = send(plugin.uid_command, event, "诊断")
+    assert "校验未通过" in text and "未读取" in text and "isLiked" in text
+    assert "点赞数\n—" in send(plugin.uid_command, event)

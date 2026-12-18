@@ -367,6 +367,68 @@ def registration_time(uid, *profiles):
     return None
 
 
+_LIKE_KEYS = ("likecount", "praisecount", "likenum", "thumbupcount", "thumbsupcount",
+              "praisenum", "receivedlikecount", "receivedlikes", "likedcount")
+_LIKE_GROUPS = ("statistic", "statistics", "playerStatistics", "baseInfo", "playerInfo")
+
+
+def profile_likes(profile, display):
+    """Only read counters on the target, never awards, recent players or guilds."""
+    for obj in (display, profile):
+        for group in (*_LIKE_GROUPS, None):
+            src = obj.get(group) if group else obj
+            if not isinstance(src, dict):
+                continue
+            fields = {k.lower().replace("_", ""): v for k, v in src.items() if isinstance(k, str)}
+            for key in _LIKE_KEYS:
+                if (count := number(fields.get(key))) is not None:
+                    return count
+    return None
+
+
+def like_diagnostic(raw):
+    """Only emit whitelisted schema fragments; never echo values or arbitrary keys."""
+    safe = {*_LIKE_GROUPS, "PlayerInfo", "showPlayer", "showData", "data", "social",
+            "profile", "info", "record", "player", "guild", "count", "total", "num"}
+    candidate = re.compile(
+        r"(?:is|total|get|received|receive|be|player|my|has)?"
+        r"(?:likes?|liked|praise|praised|thumbs?up|zan|favour|favor|admire|laud|support|applaud)"
+        r"(?:count|num|number|times|total|info|data|list|value|amount|cnt|s)?")
+    found = set()
+    budget = 1500
+    truncated = False
+
+    def visit(obj, path, depth, parent=False):
+        nonlocal budget, truncated
+        if not isinstance(obj, (dict, list)):
+            return
+        if depth >= 6:
+            truncated = True
+            return
+        entries = obj.items() if isinstance(obj, dict) else (("[]", item) for item in obj[:2])
+        for key, value in entries:
+            if budget <= 0:
+                truncated = True
+                return
+            budget -= 1
+            if not isinstance(key, str):
+                continue
+            normalized = key.lower().replace("_", "")
+            match = len(key) <= 40 and candidate.fullmatch(normalized)
+            child = path + [key if match or key in safe or key == "[]" else "*"]
+            if match or (parent and key in ("count", "total", "num")):
+                kind = type(value).__name__
+                state = "有效整数" if number(value) is not None else "非有效整数"
+                found.add(".".join(child) + f"：{kind}（{state}）")
+            visit(value, child, depth + 1, bool(match))
+
+    visit(raw, [], 0)
+    summary = "；".join(sorted(found)[:6]) or "未发现已知点赞候选字段"
+    if truncated or len(found) > 6:
+        summary += "（部分结构已省略）"
+    return summary
+
+
 def player_info(data, uid):
     p = first(data, "PlayerInfo", "playerInfo", default=data)
     returned = number(first(p, "playerId", "player_id"))
