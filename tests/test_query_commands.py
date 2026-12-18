@@ -1095,3 +1095,18 @@ def test_uid_like_diagnostic_partial_and_zero(plugin):
     text = send(plugin.uid_command, event, "诊断")
     assert "校验未通过" in text and "未读取" in text and "isLiked" in text
     assert "点赞数\n—" in send(plugin.uid_command, event)
+
+
+@pytest.mark.parametrize("praise,expected", [(1635, "1635"), (0, "0"), (-1, "42")])
+def test_uid_prefers_show_data_praise_num(plugin, praise, expected):
+    q = plugin.query
+    q.store.bind("qq:12345678", "1234567", "test-qq:group-a")
+    q.api.player = AsyncMock(return_value=player())
+    q.api.display = AsyncMock(return_value={"showData": {
+        "player_id": "1234567", "praiseNum": praise, "statistics": {"likeCount": 42}}})
+    event = QQEvent(group="")
+    diagnostic = send(plugin.uid_command, event, "诊断")
+    assert "showData.praiseNum：int" in diagnostic and "1635" not in diagnostic
+    for args in ([], ["?1234567"], ["1234567"]):
+        report = asyncio.run(q.uid(event, args))
+        assert dict(report.items)["点赞数"] == dict(report.fallback)["点赞数"] == expected

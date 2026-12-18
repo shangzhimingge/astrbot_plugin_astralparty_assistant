@@ -374,6 +374,9 @@ _LIKE_GROUPS = ("statistic", "statistics", "playerStatistics", "baseInfo", "play
 
 def profile_likes(profile, display):
     """Only read counters on the target, never awards, recent players or guilds."""
+    # player_display unwraps showData. Its praiseNum is authoritative, including zero.
+    if (count := number(display.get("praiseNum"))) is not None:
+        return count
     for obj in (display, profile):
         for group in (*_LIKE_GROUPS, None):
             src = obj.get(group) if group else obj
