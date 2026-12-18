@@ -142,6 +142,18 @@ def test_group_friends_single_image(plugin):
     assert send(plugin.friends, event) == ""
     assert [call.args for call in query.api.friends.await_args_list] == [
         ("qq:12345678", 1), ("qq:12345678", 2)]
-    assert len(sizes) == 1 and sizes[0][1] == (1832, 260 + 6 * 152)
+    assert len(sizes) == 1 and sizes[0][1] == (1280, 230 + 64 + 6 * (94 + 29 + 16) + 14 + 94)
     assert not Path(event.sent[0][1]).exists()
     assert "私聊" in send(plugin.watch_players, event, "好友")
+
+
+def test_group_weekly_image(plugin):
+    event = QQEvent()
+    store = plugin.query.store
+    store.bind("qq:12345678", "10001", "test-qq:group-a")
+    store.match_save("10001", [{"time": int(reports.now_cst().timestamp()), "replay": "123",
+                                "rank": "胜利", "hero_id": 101, "owner": "长昵称" * 12}])
+    sizes = capture(event)
+    assert send(plugin.group_report, event) == ""
+    assert sizes == [("PNG", (1800, 1680))]
+    assert not Path(event.sent[0][1]).exists()

@@ -20,8 +20,10 @@ from .query_models import (METRICS, account_profile, clean, contribution_scores,
                            player_info, player_rows,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
                            room_players, score_diagnostic, friend_diagnostic, friend_is_online,
-                           friend_sort_key, friend_status, time_label)
+                           friend_sort_key, time_label)
 from .query_store import QueryStore
+from .weekly import weekly_report
+from .friends import enrich_friends, friend_lines
 from .replay import ReplayClient, ReplayError
 
 # Card.defId -> STRCard name, not STRItem (inventory items).
@@ -29,7 +31,7 @@ CARD_NAMES = json.loads((Path(__file__).parent / "data" / "card_names.json").rea
 PAGE_SIZE = 10
 SWITCHES = {
     "UID", "数据", "战绩", "历史战绩", "手牌", "评分", "登录", "小镇", "场次",
-    "查公会", "我的公会", "好友", "排行", "总排行", "等车", "视奸", "群视奸", "随机", "队伍", "角色", "地图",
+    "查公会", "我的公会", "好友", "排行", "总排行", "群战报", "等车", "视奸", "群视奸", "随机", "队伍", "角色", "地图",
 }
 LOGIN_TIMEOUT = 900
 LOGIN_INTERVAL = 5
@@ -72,6 +74,7 @@ UID 绑定｜/UID <游戏UID>　/UID 解绑
 私聊诊断：/星趴评分 诊断 [0–9/实时]　/星趴好友 诊断
 群聊或私聊：/星趴登录 [确认/退出]（扫码自动检测，未响应时手动确认）　/星趴其他端登录　/星趴场次
 私聊：/星趴小镇 [次数]（需确认）
+群战报：/星趴群战报 [本周/上周]
 关注：/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
 社交：/星趴查公会 名称或ID　/星趴我的公会（私聊）　/星趴好友 [页码]（群聊可用）
 全角色前三：/星趴排行 全角色　/星趴总排行 全角色
@@ -164,6 +167,7 @@ class QueryCommands:
         self.pending = {}
         self.queue = {}
         self.group_scans = {}
+        self.friend_profiles = {}
         self.archiver = None
         self.card_names = {}
         self.map_names = {}
@@ -1054,16 +1058,22 @@ class QueryCommands:
             return "暂无好友" if not args else f"第 {start} 页暂无好友"
         now = int(time.time())
         rows.sort(key=lambda pair: friend_sort_key(pair[1], now))
+        rooms, guilds = {}, {}
+        if self.api.configured:
+            with suppress(asyncio.TimeoutError, ApiError):
+                await asyncio.wait_for(enrich_friends(self.api, self.bot_id, rows, rooms, guilds,
+                                                      self.friend_profiles), 8)
         items = []
         fallback = []
         for uid, row in rows:
             name = clean(first(row, "name", "nick"), f"UID {uid}")
-            status = friend_status(row, now)
+            lines = friend_lines(row, uid, now, rooms, guilds, self.hero_name, self.map_names, event.is_private_chat())
             online = friend_is_online(row)
-            items.append((name, uid, status, online))
-            fallback.append((name, f"UID {uid} · {status}"))
-        count = sum(online for _, _, _, online in items)
-        return Report("friends", "星趴好友状态", f"{note} · {len(items)} 人 · 在线 {count} 人", items, fallback)
+            section = "在线" if online else ("离线" if row.get("isOnline") is False else "状态未知")
+            items.append((name, uid, lines, section))
+            fallback.append((name, f"UID {uid} · " + " · ".join(lines)))
+        count = sum(section == "在线" for _, _, _, section in items)
+        return Report("friends", "趴好友", f"{note} · 好友人数（{len(items)}） · 在线 {count} 人", items, fallback)
 
     @staticmethod
     def guild_rows(data):
@@ -1135,6 +1145,12 @@ class QueryCommands:
         if change:
             title = "星趴关注已添加" if change[1] else "星趴关注已取消"
         return await self.scan(uids, page, title)
+
+    async def group_report(self, event, args):
+        channel = require_group(event)
+        if args not in ([], ["本周"], ["上周"]):
+            raise ValueError("用法：/星趴群战报 [本周/上周]")
+        return await asyncio.to_thread(weekly_report, self.store, channel, now_cst(), args == ["上周"])
 
     async def group_watch(self, event, args):
         channel = require_group(event)
@@ -1208,7 +1224,7 @@ COMMANDS = {
     "手牌": "hands", "评分": "scores", "登录": "login", "Bot登录": "bot_login",
     "小镇": "town", "场次": "counts", "排行": "leaderboard", "总排行": "total_board",
     "查公会": "guild", "我的公会": "my_guild", "好友": "friends",
-    "等车": "waiting", "视奸": "watch", "群视奸": "group_watch", "管理": "manage",
+    "群战报": "group_report", "等车": "waiting", "视奸": "watch", "群视奸": "group_watch", "管理": "manage",
 }
 
 

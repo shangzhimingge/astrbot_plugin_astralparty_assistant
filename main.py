@@ -15,7 +15,7 @@ from .reports import guide
 from .query_commands import HELP as QUERY_HELP, QueryCommands, send_qq_help
 
 
-@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行。", "1.13.0")
+@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行与群战报。", "1.13.0")
 class MyPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -99,6 +99,7 @@ class MyPlugin(Star):
         if credentials_changed:
             await self.query.clear_pending()
             self.query.api.retry_at = 0.0
+            self.query.friend_profiles = {}
             self.query.assets_until = 0.0
         if credentials_changed or "auto_archive_matches" in changes:
             await self.query.stop_archive()
@@ -200,7 +201,7 @@ class MyPlugin(Star):
 
     @filter.command("星趴好友", alias={"趴好友"})
     async def friends(self, event: AstrMessageEvent, page: str = ""):
-        """群聊或私聊查询本人好友状态和相对下线时间，在线优先，默认合并为一张四列图。私聊加“诊断”查看下线时间异常、脱敏时间格式和字段结构。"""
+        """按在线与离线分区展示好友资料、合作房间与下线时间。私聊加“诊断”查看下线时间异常、脱敏时间格式和字段结构。"""
         async for reply in self.query.run(event, "好友", [page] if page else []):
             yield reply
 
@@ -268,6 +269,12 @@ class MyPlugin(Star):
     async def player_fights(self, event: AstrMessageEvent):
         """查询已授权账号角色场次。"""
         async for result in self.query.run(event, "场次", [v for v in [] if v]):
+            yield result
+
+    @filter.command("星趴群战报", alias={"趴群战报", "群战报"})
+    async def group_report(self, event: AstrMessageEvent, period: str = ""):
+        """按本群归档生成本周或上周战报。"""
+        async for result in self.query.run(event, "群战报", [period] if period else []):
             yield result
 
     @filter.command("星趴排行", alias={"趴排行"})

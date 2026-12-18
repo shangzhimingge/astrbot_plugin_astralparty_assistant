@@ -447,6 +447,9 @@ def merge_match(summary, detail):
             summary.get("outcome_source") == "explicit" and detail.get("outcome_source") != "explicit"):
         merged["rank"] = detail["rank"]
         merged["outcome_source"] = detail.get("outcome_source")
+    for field in ("hero_id", "gave_up", "balance"):
+        if detail.get(field) is not None:
+            merged[field] = detail[field]
     if detail["players"] and len(detail["players"]) >= len(summary["players"]):
         merged["players"] = detail["players"]
     return merged
@@ -486,6 +489,9 @@ def record_summary(item, hero_name, map_names=None):
         "index": number(first(item, "index")),
         "map": clean(first(item, "mapName", "map_name"), map_label),
         "hero": hero_name(hero) if number(hero) else "角色未返回",
+        "hero_id": number(hero),
+        "gave_up": first(own, "isGiveUp", default=item.get("isGiveUp")),
+        "balance": number(first(own, "gold", default=item.get("gold"))),
         "rank": "第 " + str(rank) + " 名" if rank and mode == "标准对战" else (
             result or "结果未返回"
         ),

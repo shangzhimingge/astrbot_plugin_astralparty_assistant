@@ -812,10 +812,11 @@ def test_friend_offline_times_in_report(plugin, monkeypatch):
         {"playerId": "13", "isOnline": True, "roomId": "123", "offlineTime": "-1"},
     ]})
     report = asyncio.run(query.friends(QQEvent(), []))
-    assert report.fallback == [(name, f"UID {uid} · {status}") for name, uid, status, _ in report.items]
-    labels = [status for _, _, status, _ in report.items]
+    assert report.fallback == [(name, f"UID {uid} · " + " · ".join(lines)) for name, uid, lines, _ in report.items]
+    labels = [lines[0] for _, _, lines, _ in report.items]
     assert labels[:2] == ["在线", "在房间"]
-    assert labels[2:7] == ["刚刚下线", "1 分钟前下线", "10 分钟前下线", "2 小时前下线", "3 天前下线"]
+    assert labels[2:7] == ["离线时间: " + module.time_label(now - delay)
+                           for delay in (5, 60, 600, 7200, 259200)]
     assert labels[7:] == ["离线 · 暂无记录"] * 6
 
 
@@ -873,5 +874,84 @@ def test_friend_order_across_pages_uses_exact_timestamps(plugin, monkeypatch):
     report = asyncio.run(query.friends(QQEvent(), []))
     assert [row[1] for row in report.items] == [3, 5, 4, 6, 2, 1, 7]
     assert "在线 2 人" in report.subtitle
-    assert report.items[1][2:] == ("在房间 · 4 人", True)
-    assert report.items[-1][2:] == ("离线 · 暂无记录", False)
+    assert report.items[1][2:] == (["在房间 · 4 人", "暂未获取观战详情"], "在线")
+    assert report.items[-1][2:] == (["离线 · 暂无记录"], "离线")
+
+
+def test_group_weekly_uses_bound_unique_player_games(plugin, monkeypatch):
+    from datetime import datetime, timedelta
+    query = plugin.query
+    module = sys.modules[type(query).__module__]
+    monday = datetime(2026, 12, 14, tzinfo=module.now_cst().tzinfo)
+    monkeypatch.setattr(module, "now_cst", lambda: monday + timedelta(days=6))
+    t = int(monday.timestamp())
+    group = "test-qq:group-a"
+    for actor, uid in [("qq:12345678", "10001"), ("qq:77777777", "10001"), ("qq:22222222", "10002")]:
+        query.store.bind(actor, uid, group)
+    query.store.bind("qq:33333333", "10003", "test-qq:group-b")
+    rows = []
+    for i in range(3):
+        record = module.detail_match({"replayId": 100+i, "time": t+i, "mapType": 4, "rank": 1,
+            "recordData": [{"playerId": 10002, "gold": 9000, "isGiveUp": True},
+                           {"playerId": 10001, "name": "小星", "gold": 100+i, "isGiveUp": i == 2,
+                            "heroId": 101}]}, query.hero_name, "10001")
+        rows.append(record)
+    query.store.match_save("10001", rows + [dict(rows[0], time=t-1, replay="90", owner="上周玩家"),
+                                            dict(rows[0], time=t+604800, replay="91", owner="下周玩家")])
+    query.store.match_save("10002", [dict(rows[0], players=[], balance=None, owner="小月", rank="失败")])
+    query.store.match_save("10003", [dict(rows[0], owner="其他群")])
+    assert "群里" in send(plugin.group_report, QQEvent(group=""))
+    text = send(plugin.group_report, QQEvent())
+    assert "12-14 ~ 12-20" in text and "2 人" in text and "4 人次" in text
+    assert "66.7%" in text and "102 币" in text and "1 次" in text and "33.3%" in text
+    assert all(key not in text for key in ("上周玩家", "下周玩家", "其他群", "9000"))
+    assert "上周玩家" in send(plugin.group_report, QQEvent(), "上周")
+    query.store.set_enabled(group, "群战报", False)
+    assert "关闭" in send(plugin.group_report, QQEvent())
+
+
+def test_friends_shared_room_and_guild(plugin, monkeypatch):
+    query = plugin.query
+    query.store.verify("qq:12345678", "1234567")
+    monkeypatch.setattr(type(query.api), "configured", property(lambda self: True))
+    query.api.friends = AsyncMock(return_value={"isEnd": True, "friends": [
+        {"playerId": uid, "name": str(uid), "roomId": 77, "roomServerId": 4, "lv": 28,
+         "note": "私聊备注", "guildId": "17", "signalScore": 0, "isOnline": True} for uid in (123, 456)]})
+    query.api.query = AsyncMock(return_value={"guilds": [{"guildId": "17", "name": "群星"}]})
+    query.api.room = AsyncMock(return_value={"room": {"roomId": 77, "mapType": 4, "round": 3,
+        "maxRound": 8, "watchCode": "C123", "mapName": "庭院", "players": [
+            {"playerId": 456, "hero": {"hero_id": 102, "gold": 28, "star": 3}},
+            {"playerId": 123, "hero": {"hero_id": 101, "gold": 0, "star": 1}}]}})
+    text = send(plugin.friends, QQEvent())
+    assert "私聊备注" not in text and "公会: 群星" in text and "小镇最高分 0" in text
+    assert "C123" in text and "3/8" in text and "星币: 0" in text and "星币: 28" in text
+    assert text.index("星币: 0") < text.index("星币: 28")
+    query.api.room.assert_awaited_once()
+    query.api.query.assert_awaited_once()
+
+
+def test_friend_profile_cache_and_hidden_notes(plugin, monkeypatch):
+    q = plugin.query
+    q.store.verify("qq:12345678", "1234567")
+    monkeypatch.setattr(type(q.api), "configured", property(lambda self: True))
+    q.api.friends = AsyncMock(side_effect=[{"friends": [
+        {"playerId": "1234567", "note": "私人备注", "isOnline": False, "offlineTime": "-1"}
+    ], "isEnd": True} for _ in range(2)])
+    q.api.player = AsyncMock(return_value=player(guildId="0", signalScore=99))
+    assert "私人备注" in send(plugin.friends, QQEvent(group=""))
+    text = send(plugin.friends, QQEvent())
+    assert "私人备注" not in text and "无公会" in text and "小镇最高分 99" in text
+    q.api.player.assert_awaited_once()
+
+
+def test_weekly_unknown_results_and_no_sample(plugin):
+    q = plugin.query
+    q.store.bind("qq:12345678", "1234567", "test-qq:group-a")
+    event = QQEvent()
+    assert "暂无已归档" in send(plugin.group_report, event)
+    module = sys.modules[type(q).__module__]
+    q.store.match_save("1234567", [{"time": int(module.now_cst().timestamp()), "replay": str(i),
+                                    "rank": "结果未返回"} for i in range(3)])
+    text = send(plugin.group_report, event)
+    assert "3 人次" in text and "胜负未返回" in text and "暂无满 3 局" in text
+    assert "暂无星币结算明细" in text and "暂无主动放弃记录" in text

@@ -136,6 +136,21 @@ class QueryStore:
                               (uid, limit, (page - 1) * limit))
             return total, [self._decode_record(row[0]) for row in rows]
 
+    def group_records(self, channel, start, end):
+        """One row per currently bound UID and replay, even for shared bindings."""
+        with self.db() as db:
+            rows = db.execute("""
+                SELECT uid, record FROM match_record
+                WHERE uid IN (SELECT b.uid FROM member m JOIN binding b ON m.actor=b.actor
+                              WHERE m.channel=?)
+                  AND played_at>=? AND played_at<? ORDER BY played_at DESC, replay DESC
+            """, (channel, start, end))
+            for uid, body in rows:
+                record = self._decode_record(body)
+                # played_at may be the archive insertion time when game time was absent.
+                if start <= (record.get("time") or 0) < end:
+                    yield uid, record
+
     def active_uids(self, channel, limit=120):
         with self.db() as db:
             return [uid for (uid,) in db.execute("""

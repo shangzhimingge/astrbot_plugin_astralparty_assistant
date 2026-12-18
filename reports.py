@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageOps
 from .poster import (ASSET_ROOT, GRAY, INK, LINE, PAPER, PINK, ROSE, WHITE,
                      Sheet, find_font, export_png)
 from .query_models import METRICS, time_label
+from .library import now_cst
 
 
 @dataclass
@@ -40,6 +41,7 @@ QUICK = [
         ("/星趴小镇 3", "私聊确认后执行三次")]),
     ("群内互动", "排行与关注", [
         ("/星趴排行  ·  /星趴总排行", "群榜与本机器人总榜"),
+        ("/星趴群战报", "本群本周四项榜单"),
         ("/星趴排行 全角色", "各角色前三名"),
         ("/星趴关注  ·  /星趴群关注", "查看状态"),
         ("/趴管理", "查看本群开关")]),
@@ -70,6 +72,7 @@ DETAIL = [
     ("04", "社交与排行", [
         ("/星趴查公会 名称或ID", "搜索公会或按 ID 查询"),
         ("/趴等车 [加入/退出/列表]", "等待半小时后失效"),
+        ("/星趴群战报 [本周/上周]", "本群归档对局 · 周一至周日"),
         ("/星趴排行 [角色名/全角色]", "仅统计本群收录数据"),
         ("/星趴总排行 [角色名/全角色]", "本机器人全部收录数据"),
         ("/星趴关注 [UID/-UID] [页 N]", "添加、移除或查看关注"),
@@ -245,18 +248,99 @@ def draw_scores(font, report):
 
 
 def draw_friends(font, report):
-    columns, width, gap, pitch = 4, 432, 16, 152
-    page = Canvas(font, 56 + columns * width + (columns - 1) * gap,
-                  260 + ceil(len(report.items) / columns) * pitch, report.title, report.subtitle)
-    for i, (name, uid, status, online) in enumerate(report.items):
-        x, y = 28 + (i % columns) * (width + gap), 202 + (i // columns) * pitch
-        page.box(x, y, width, pitch - gap, "#F2FBF7" if online else WHITE, "#9ADBC1" if online else LINE)
-        color = "#087956" if online else GRAY
-        page.text(x + 20, y + 31, f"{i + 1:02}", 24, color if online else ROSE, 53, "lm", True)
-        page.text(x + 80, y + 31, name, 28, INK, width - 100, "lm", True)
-        page.text(x + 80, y + 69, f"UID {uid}", 21, GRAY, width - 100)
-        page.pen.ellipse((x + 49, y + 99, x + 61, y + 111), fill=color if online else "#B9C4D6")
-        page.text(x + 80, y + 105, status, 24, color, width - 100, "lm", online)
+    layout = []
+    y = 230
+    for section, color in (("在线", "#108536"), ("离线", "#535963"), ("状态未知", GRAY)):
+        group = [item for item in report.items if item[3] == section]
+        if not group:
+            continue
+        layout.append((y, section, color, len(group), []))
+        y += 64
+        for offset in range(0, len(group), 4):
+            row = group[offset:offset + 4]
+            height = 94 + max(len(item[2]) for item in row) * 29
+            layout[-1][-1].append((y, row, height))
+            y += height + 16
+        y += 14
+    page = Canvas(font, 1280, y + 94, "", "")
+    pen = page.pen
+    pen.rectangle((0, 0, 1280, y + 94), fill="#F4F0F1")
+    page.box(32, 32, 1216, y + 30, WHITE, "#E8EBEE")
+    pen.ellipse((68, 83, 96, 99), outline=INK, width=3)
+    pen.ellipse((77, 86, 87, 96), fill=INK)
+    page.text(108, 91, report.title, 32, INK, 1000, "lm", True)
+    pen.line((66, 135, 1214, 135), fill="#FFC7D5", width=4)
+    page.text(66, 164, "好友列表", 22, GRAY, 1110)
+    page.text(66, 201, report.subtitle, 23, GRAY, 1140)
+    for top, section, color, count, rows in layout:
+        online = section == "在线"
+        pen.ellipse((70, top+16, 100, top+46), fill="#14BA22" if online else color, outline=INK, width=2)
+        page.text(114, top+31, f"{section} ({count})", 28, INK, 600, "lm", True)
+        for pos, row, height in rows:
+            for col, (name, uid, lines, _) in enumerate(row):
+                x = 66 + col*291
+                page.box(x, pos, 274, height, "#F6FBF7" if online else WHITE,
+                         "#BBE5C1" if online else "#EBEDF1")
+                cx = x+137
+                page.text(cx, pos+31, name, 24, INK if online else color, 250, "mm", True)
+                page.text(cx, pos+64, uid, 20, "#8A97AC", 250, "mm")
+                for n, line in enumerate(lines):
+                    cy = pos+94+n*29
+                    if line.startswith(("离线", "在线")):
+                        pen.ellipse((cx-126, cy-7, cx-112, cy+7), fill=color)
+                        page.text(cx+10, cy, line, 19, color, 226, "mm")
+                    elif line.endswith("★"):
+                        title = line.rstrip("★")
+                        stars = len(line)-len(title)
+                        page.text(cx-stars*11, cy, title, 20, color, 247-stars*22, "mm")
+                        page.stars(cx+min(247-stars*22, page.face(20).getlength(title))/2-stars*11, cy, stars)
+                    else:
+                        page.text(cx, cy, line, 20, color if online else GRAY, 252, "mm")
+    page.text(640, y+22, f"吉星派对助手  ·  {now_cst():%Y-%m-%d %H:%M:%S}", 20, GRAY, 1050, "mm")
+    return page
+
+
+def draw_weekly(font, report):
+    page = Canvas(font, 1800, 1680, "", "")
+    pen = page.pen
+    pen.rectangle((0, 0, 1800, 1680), fill="#F2F4F9")
+    page.box(72, 52, 1656, 184)
+    pen.rounded_rectangle((72, 52, 88, 236), 8, fill="#E31A4B")
+    page.text(124, 110, report.title, 49, INK, 1250, "lm", True)
+    page.text(124, 185, report.subtitle, 30, GRAY, 1240)
+    page.box(1408, 92, 280, 76, "#FFF2F7", "#FFCADE")
+    period = "上周" if "上周" in report.title else "本周"
+    page.text(1548, 130, period+"一至周日", 26, ROSE, 252, "mm", True)
+    palette = [("#FC7612", "#DA540E"), ("#12B884", "#008964"),
+               ("#E6B400", "#AC5406"), ("#F0464A", "#DE2026")]
+    medals = [("#FFF4C7", "#ED9F10"), ("#F1F5F9", "#98A8BF"), ("#FFF0D1", "#F98240")]
+    for index, (title, rows, empty) in enumerate(report.items):
+        x, y = 72+844*(index%2), 272+684*(index//2)
+        accent, ink = palette[index]
+        page.box(x, y, 812, 652)
+        pen.rounded_rectangle((x, y, x+812, y+12), 6, fill=accent)
+        page.text(x+40, y+58, title, 36, INK, 560, "lm", True)
+        page.text(x+776, y+60, "TOP 5 · 结算星币" if index == 2 else "TOP 5", 23, GRAY, 220, "rm")
+        pen.line((x+36, y+98, x+776, y+98), fill=LINE, width=2)
+        if not rows:
+            page.text(x+406, y+316, empty, 27, GRAY, 700, "mm")
+        for i, (name, detail, value, icon) in enumerate(rows):
+            cy = y+160+i*104
+            if i:
+                pen.line((x+36, cy-50, x+776, cy-50), fill=LINE, width=1)
+            fill, edge = medals[i] if i < 3 else ("#F7F9FC", LINE)
+            pen.rounded_rectangle((x+36, cy-24, x+84, cy+24), 15, fill=fill, outline=edge, width=2)
+            page.text(x+60, cy, i+1, 25, ink if not i else GRAY, 40, "mm", True)
+            if icon:
+                page.avatar(icon, x+134, cy, 30, edge)
+            else:
+                pen.ellipse((x+103, cy-31, x+165, cy+31), fill=fill, outline=edge, width=2)
+                page.text(x+134, cy, name[:1], 26, INK, 48, "mm")
+            page.text(x+184, cy-15, name, 28, INK, 406, "lm", True)
+            page.text(x+184, cy+24, detail, 23, GRAY, 420)
+            page.text(x+776, cy, value, 33, ink, 174, "rm", True)
+    page.text(72, 1642, report.footnote, 23, GRAY, 1370)
+    page.text(1728, 1642, "吉星派对助手", 25, ROSE, 240, "rm", True)
     return page
 
 
@@ -264,7 +348,7 @@ def render_report(report, folder, font_path=""):
     if len(report.items) > (120 if report.kind == "friends" else 100):
         raise ValueError("内容较多，改用分段文字。")
     painter = {"guide":draw_guide,"counts":draw_counts,"matches":draw_matches,"ranks":draw_ranks,
-               "friends":draw_friends,"scores":draw_scores}
+               "weekly":draw_weekly,"friends":draw_friends,"scores":draw_scores}
     return painter[report.kind](find_font(font_path),report).export(Path(folder))
 
 
