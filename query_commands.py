@@ -17,7 +17,7 @@ from .reports import Report, level_label, render_report, render_login
 from .library import now_cst
 from .query_models import (METRICS, account_profile, clean, contribution_scores, detail_match, first,
                            has_pve_potential, merge_match, number, offline_status, player_display,
-                           player_info, player_rows,
+                           player_info, player_rows, registration_time,
                            recent_matches, required_uid, role_cards, role_fight_counts, role_level,
                            room_players, score_diagnostic, friend_diagnostic, friend_is_online,
                            friend_sort_key, time_label)
@@ -69,13 +69,13 @@ UID 绑定｜/UID <游戏UID>　/UID 解绑
 场次排行｜/星趴排行 本群各角色前三　/星趴总排行 本机器人总场次
 
 单项抽取：/星趴角色　/星趴地图 [模式]　/星趴队伍 2辅2c
-资料：/uid?<游戏UID> 仅查　/星趴数据 [UID/@]
+资料：/uid?<游戏UID> 仅查（含注册时间）　/星趴数据 [UID/@]
 对局：/星趴历史战绩 [UID/@] [页 N]
 评分：/星趴评分 查最近结束的一局，自动从回放补齐七项统计，贡献评分按队内占比计算；/星趴评分 1 查战绩图中编号 1（0–9）
 私聊诊断：/星趴评分 诊断 [0–9/实时]　/星趴好友 诊断
 群聊或私聊：/星趴登录 [确认/退出]（扫码自动检测，未响应时手动确认）　/星趴其他端登录　/星趴场次
 私聊：/星趴小镇 [次数]（需确认）
-群战报：/星趴群战报 [本周/上周]
+群战报：/星趴战报 [本周/上周]（同 /星趴群战报）
 关注：/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
 社交：/星趴查公会 名称或ID　/星趴我的公会（私聊）　/星趴好友 [页码]（群聊可用）
 本群总场次：/星趴排行 总场次　指定角色：/星趴排行 角色名
@@ -289,17 +289,35 @@ class QueryCommands:
         if not args:
             uid = self.store.uid(actor)
             self.store.touch(actor, channel)
-            return f"当前绑定 UID {uid}。" if uid else "用法：/UID 游戏UID 绑定，/uid?游戏UID 仅查询。"
+            if not uid:
+                return "用法：/UID 游戏UID 绑定，/uid?游戏UID 仅查询。"
+            try:
+                p = player_info(await self.api.player(self.bot_id, uid), uid)
+            except ApiError:
+                p = {}
+            return f"当前绑定 UID {uid}。\n注册时间：{await self.registration_label(uid, p)}"
         if len(args) != 1:
             raise ValueError("用法：/UID 游戏UID 或 /uid?游戏UID。")
         query_only = args[0].startswith("?")
         uid = required_uid(args[0].lstrip("?") if query_only else args[0])
         p = player_info(await self.api.player(self.bot_id, uid), uid)
         result = f"{clean(first(p, 'name'))} · UID {uid}\n等级 {clean(first(p, 'lv'))} · {offline_status(p)}"
+        result += f"\n注册时间：{await self.registration_label(uid, p)}"
         if query_only:
             return result
         self.store.bind(actor, uid, channel)
         return "已保存查询绑定。\n" + result
+
+    async def registration_label(self, uid, profile):
+        value = registration_time(uid, profile)
+        if not value:
+            # A UID lookup must not trigger game-login or kick a running client.
+            try:
+                raw = await asyncio.wait_for(self.api.display(self.bot_id, uid), timeout=5)
+                value = registration_time(uid, player_display(raw, uid))
+            except (ApiError, asyncio.TimeoutError):
+                return "暂未获取（名片查询失败）"
+        return f"{value}（北京时间）" if value else "接口未返回有效时间"
 
     async def overview(self, event, args):
         uid = self.target(event, args)
@@ -315,6 +333,7 @@ class QueryCommands:
         self.store.touch(self.actor(event), channel_of(event))
         fields = [
             ("游戏状态", offline_status(p)), ("账号等级", clean(first(p, "lv"))),
+            ("注册时间（北京时间）", registration_time(uid, p, display) or "暂无有效时间"),
             ("累计场次", clean(total)), ("胜场 / 胜率", f"{clean(wins)} / {rate}"),
             ("角色 / 皮肤", f"{clean(first(stats, 'roleCardCount'))} / {clean(first(stats, 'skinCount'))}"),
             ("吉星小镇最高分", "本周期未玩" if str(score) == "-1" else clean(score)),
@@ -1157,7 +1176,7 @@ class QueryCommands:
     async def group_report(self, event, args):
         channel = require_group(event)
         if args not in ([], ["本周"], ["上周"]):
-            raise ValueError("用法：/星趴群战报 [本周/上周]")
+            raise ValueError("用法：/星趴战报 [本周/上周]（同 /星趴群战报）")
         return await asyncio.to_thread(weekly_report, self.store, channel, now_cst(), args == ["上周"])
 
     async def group_watch(self, event, args):

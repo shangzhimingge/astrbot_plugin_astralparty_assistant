@@ -15,7 +15,7 @@ from .reports import guide
 from .query_commands import HELP as QUERY_HELP, QueryCommands, send_qq_help
 
 
-@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行与群战报。", "1.15.0")
+@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行与群战报。", "1.16.0")
 class MyPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -213,7 +213,7 @@ class MyPlugin(Star):
 
     @filter.command("UID", alias={'uid', '星趴UID'})
     async def uid_command(self, event: AstrMessageEvent, first: str = ""):
-        """绑定或查询游戏 UID。"""
+        """绑定或查询游戏 UID，显示可获取的注册时间。"""
         async for result in self.query.run(event, "UID", [v for v in [first] if v]):
             yield result
 
@@ -271,7 +271,7 @@ class MyPlugin(Star):
         async for result in self.query.run(event, "场次", [v for v in [] if v]):
             yield result
 
-    @filter.command("星趴群战报", alias={"趴群战报", "群战报"})
+    @filter.command("星趴群战报", alias={"星趴战报", "趴战报", "趴群战报", "群战报"})
     async def group_report(self, event: AstrMessageEvent, period: str = ""):
         """按本群归档生成本周或上周战报。"""
         async for result in self.query.run(event, "群战报", [period] if period else []):

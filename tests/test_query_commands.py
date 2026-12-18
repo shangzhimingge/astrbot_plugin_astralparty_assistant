@@ -62,7 +62,7 @@ def player(uid="1234567", **kwargs):
 
 
 def test_uid_query_does_not_bind_and_mention_checks_target(plugin):
-    plugin.query.api.player = AsyncMock(return_value=player())
+    plugin.query.api.player = AsyncMock(return_value=player(registerTime="1704067200"))
     plugin.query.api.display = AsyncMock(return_value={
         "showData": {"player_id": "1234567", "statistics": {"fightCount": 20, "winFightCount": 15}}
     })
@@ -983,3 +983,46 @@ def test_ranking_defaults_and_explicit_modes(plugin):
     assert "玩家4" not in send(plugin.group_ranking, event, "122")
     assert "群里" in send(plugin.group_ranking, QQEvent(group=""))
     assert total == send(plugin.bot_ranking, QQEvent(group=""))
+
+
+@pytest.mark.parametrize("stamp", ["1704067200", 1704067200000, "2024-01-01T00:00:00Z",
+                                   "2024-01-01T08:00:00+08:00", "2024/01/01 08:00:00"])
+def test_uid_registration_from_simple_profile(plugin, stamp):
+    q = plugin.query
+    q.api.player = AsyncMock(return_value=player(registerTime=stamp))
+    q.api.display = AsyncMock()
+    event = QQEvent()
+    for args in [("?1234567",), ("1234567",), ()]:
+        assert "2024-01-01 08:00:00（北京时间）" in send(plugin.uid_command, event, *args)
+    q.api.display.assert_not_awaited()
+
+
+def test_uid_card_fallback_does_not_bind_or_login(plugin):
+    q = plugin.query
+    q.api.login = AsyncMock()
+    q.api.player = AsyncMock(return_value=player(loginTime=1704067200, registerTime="0"))
+    q.api.display = AsyncMock(return_value={"showData": {
+        "playerId": "1234567", "baseInfo": {"create_time": 1704067200000}}})
+    event = QQEvent()
+    event.get_message_str = lambda: "/uid?1234567"
+    assert "2024-01-01 08:00:00" in send(plugin.compact_uid_query, event)
+    assert q.store.uid("qq:12345678") is None
+    assert "2024-01-01 08:00:00" in send(plugin.player_data, event, "1234567")
+    q.api.display.return_value = {"showPlayer": {"playerId": 777777, "regTime": 1704067200}}
+    assert "名片查询失败" in send(plugin.uid_command, event, "?1234567")
+    q.api.display.return_value = {"showData": {"regTime": "-1", "guild": {"createTime": 1704067200}}}
+    assert "接口未返回有效时间" in send(plugin.uid_command, event, "?1234567")
+    q.api.display.side_effect = asyncio.TimeoutError()
+    assert "已保存查询绑定" in send(plugin.uid_command, event, "1234567")
+    assert q.store.uid("qq:12345678") == "1234567"
+    q.api.login.assert_not_awaited()
+
+
+def test_weekly_command_aliases_share_handler(plugin):
+    import ast
+    import inspect
+    import textwrap
+    fn = ast.parse(textwrap.dedent(inspect.getsource(plugin.group_report))).body[0]
+    cmd = fn.decorator_list[0]
+    assert ast.literal_eval(cmd.args[0]) == "星趴群战报"
+    assert {"星趴战报", "趴战报", "趴群战报", "群战报"} <= ast.literal_eval(cmd.keywords[0].value)

@@ -319,6 +319,54 @@ def required_uid(value):
     raise ValueError("请输入有效的游戏 UID（正整数）。")
 
 
+def _registration_date(raw):
+    """Parse only account timestamps. Reject placeholders, durations and future times."""
+    if type(raw) not in (str, int, float):
+        return None
+    text = str(raw).strip()
+    if not text or len(text) > 48:
+        return None
+    try:
+        numeric = re.fullmatch(r"([0-9]{10}|[0-9]{13}|[0-9]{16}|[0-9]{19})(?:\.0+)?", text)
+        if numeric:
+            stamp = datetime.fromtimestamp(int(numeric[1][:10]), CST)
+        elif re.fullmatch(r"[0-9]{14}", text):
+            stamp = datetime.strptime(text, "%Y%m%d%H%M%S").replace(tzinfo=CST)
+        else:
+            iso = text.replace("/", "-").removesuffix("Z") + ("+00:00" if text.endswith("Z") else "")
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[+-]\d{2}:\d{2})?)?", iso):
+                return None
+            stamp = datetime.fromisoformat(iso)
+            stamp = stamp.astimezone(CST) if stamp.tzinfo else stamp.replace(tzinfo=CST)
+        if stamp.year < 2001 or stamp > datetime.now(CST):
+            return None
+        return stamp.strftime("%Y-%m-%d" if len(text) == 10 and not numeric else "%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def registration_time(uid, *profiles):
+    """Never descend into guild, friend, login or match timestamps."""
+    sources = []
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        for source in [profile, *(profile.get(k) for k in (
+                "playerInfo", "PlayerInfo", "baseInfo", "account", "player", "statistics", "statistic"))]:
+            if not isinstance(source, dict):
+                continue
+            returned = first(source, "playerId", "player_id", "uid")
+            if returned is not None and number(returned) != int(uid):
+                continue
+            sources.append({k.lower().replace("_", ""): v for k, v in source.items() if isinstance(k, str)})
+    for key in ("registertime", "registrationtime", "regtime", "registeredat", "registerat",
+                "registerdate", "regdate", "accountcreatetime", "playercreatetime", "createtime", "createdat"):
+        for source in sources:
+            if key in source and (parsed := _registration_date(source[key])):
+                return parsed
+    return None
+
+
 def player_info(data, uid):
     p = first(data, "PlayerInfo", "playerInfo", default=data)
     returned = number(first(p, "playerId", "player_id"))
