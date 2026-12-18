@@ -40,9 +40,9 @@ QUICK = [
         ("/星趴好友  ·  /星趴我的公会", "好友可在群内查，公会限私聊"),
         ("/星趴小镇 3", "私聊确认后执行三次")]),
     ("群内互动", "排行与关注", [
-        ("/星趴排行  ·  /星趴总排行", "群榜与本机器人总榜"),
+        ("/星趴排行", "本群全角色排行 · 各前三名"),
         ("/星趴群战报", "本群本周四项榜单"),
-        ("/星趴排行 全角色", "各角色前三名"),
+        ("/星趴总排行", "本机器人总场次排行"),
         ("/星趴关注  ·  /星趴群关注", "查看状态"),
         ("/趴管理", "查看本群开关")]),
 ]
@@ -73,8 +73,8 @@ DETAIL = [
         ("/星趴查公会 名称或ID", "搜索公会或按 ID 查询"),
         ("/趴等车 [加入/退出/列表]", "等待半小时后失效"),
         ("/星趴群战报 [本周/上周]", "本群归档对局 · 周一至周日"),
-        ("/星趴排行 [角色名/全角色]", "仅统计本群收录数据"),
-        ("/星趴总排行 [角色名/全角色]", "本机器人全部收录数据"),
+        ("/星趴排行 [角色名/总场次]", "默认本群各角色前三"),
+        ("/星趴总排行 [角色名/全角色]", "默认本机器人总场次前 20 名"),
         ("/星趴关注 [UID/-UID] [页 N]", "添加、移除或查看关注"),
         ("/星趴群关注 [页 N]", "本群近期活跃用户")]),
     ("05", "管理指令", [
@@ -208,8 +208,11 @@ def draw_ranks(font, report):
         for j,(uid,name,games) in enumerate(rows):
             line = y+139+j*69
             color = ("#C43362","#3265B1","#117968")[j]
-            page.pen.ellipse((x+20,line-19,x+58,line+19),fill=color)
-            page.text(x+39,line,str(j+1),23,WHITE,36,"mm")
+            medal = ("#FFCD49", "#D4DFEF", "#F8AE7C")[j]
+            page.pen.polygon([(x+19,line-24),(x+33,line-24),(x+46,line),(x+32,line)],fill=color)
+            page.pen.polygon([(x+45,line-24),(x+59,line-24),(x+46,line),(x+32,line)],fill=color)
+            page.pen.ellipse((x+22,line-12,x+56,line+22),fill=medal,outline=INK,width=2)
+            page.text(x+39,line+5,str(j+1),19,INK,32,"mm",True)
             page.text(x+77,line-12,name,23,INK,225,bold=True)
             page.text(x+77,line+16,"UID "+uid,19,GRAY,230)
             page.text(x+430,line,f"{games} 场",24,color,115,"rm",True)

@@ -15,7 +15,7 @@ from .reports import guide
 from .query_commands import HELP as QUERY_HELP, QueryCommands, send_qq_help
 
 
-@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行与群战报。", "1.14.0")
+@register(PLUGIN_ID, "shangzhimingge", "《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行与群战报。", "1.15.0")
 class MyPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -279,13 +279,13 @@ class MyPlugin(Star):
 
     @filter.command("星趴排行", alias={"趴排行"})
     async def group_ranking(self, event: AstrMessageEvent, first: str = ""):
-        """查询本群场次排行。"""
+        """默认展示本群全角色前三名，可指定角色或总场次。"""
         async for result in self.query.run(event, "排行", [v for v in [first] if v]):
             yield result
 
     @filter.command("星趴总排行", alias={"趴总排行"})
     async def bot_ranking(self, event: AstrMessageEvent, first: str = ""):
-        """查询本机器人收录的场次排行。"""
+        """默认展示本机器人总场次前 20 名，可指定角色或全角色。"""
         async for result in self.query.run(event, "总排行", [v for v in [first] if v]):
             yield result
 

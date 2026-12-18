@@ -50,7 +50,7 @@ def test_rejected_help_image_uses_text(plugin):
     event.send = AsyncMock(side_effect=ValueError("failed"))
     text = send(plugin.help, event)
     assert "最近结束的一局" in text and "/星趴评分 1" in text and "进行中的合作对局" in text
-    assert "/星趴详细帮助" in text and "/星趴排行 全角色" in text
+    assert "/星趴详细帮助" in text and "/星趴排行" in text and "/星趴总排行" in text
     assert not list((plugin.query.data_dir / "renders").glob("*.png"))
 
 
@@ -85,7 +85,7 @@ def test_counts_and_podium_scope(plugin):
     assert [row[2] for row in store.podiums("")["122"]] == [5, 4, 3]
     event = QQEvent()
     sizes = capture(event)
-    assert send(plugin.group_ranking, event, "全角色") == ""
+    assert send(plugin.group_ranking, event) == ""
     assert len(sizes) == 1
     query.api.login = AsyncMock(return_value={"account": {"playerId": 1234567, "nick": "玩家"},
         "player": {"roleCard": {str(n): {"fightCount": n, "lv": 5} for n in range(101, 130)}}})

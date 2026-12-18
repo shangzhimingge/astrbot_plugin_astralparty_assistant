@@ -65,7 +65,7 @@ UID 绑定｜/UID <游戏UID>　/UID 解绑
 战绩查询｜/星趴战绩 [UID/@] [0–9]
 合作观战手牌｜/星趴手牌 [UID/@] 查看进行中的合作对局
 群内等车｜/趴等车 [加入/退出/列表]
-场次排行｜/星趴排行 [角色名]　/星趴总排行 [角色名]
+场次排行｜/星趴排行 本群各角色前三　/星趴总排行 本机器人总场次
 
 单项抽取：/星趴角色　/星趴地图 [模式]　/星趴队伍 2辅2c
 资料：/uid?<游戏UID> 仅查　/星趴数据 [UID/@]
@@ -77,6 +77,7 @@ UID 绑定｜/UID <游戏UID>　/UID 解绑
 群战报：/星趴群战报 [本周/上周]
 关注：/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
 社交：/星趴查公会 名称或ID　/星趴我的公会（私聊）　/星趴好友 [页码]（群聊可用）
+本群总场次：/星趴排行 总场次　指定角色：/星趴排行 角色名
 全角色前三：/星趴排行 全角色　/星趴总排行 全角色
 管理：/趴管理 [启用/关闭 指令或全部]
 管理员私聊 /星趴Bot登录 [确认]
@@ -939,7 +940,8 @@ class QueryCommands:
         channel = "" if global_board else require_group(event)
         if len(args) > 1:
             raise ValueError("排行可附加一个角色名称。")
-        if args == ["全角色"]:
+        scope = "本机器人" if global_board else "本群"
+        if args == ["全角色"] or (not args and not global_board):
             self.store.touch(self.actor(event), channel)
             podiums = self.store.podiums(channel)
             if not podiums:
@@ -950,10 +952,9 @@ class QueryCommands:
             items = [(key, self.hero_name(key), podiums.get(key, [])) for key in ids]
             fallback = [(hero, "  /  ".join(f"{name} {games} 场" for _, name, games in top))
                         for _, hero, top in items if top]
-            scope = "本机器人" if global_board else "本群"
             return Report("ranks", scope + "全角色排行", f"共 {len(items)} 个角色 · 各展示前 3 名", items, fallback)
         role = None
-        if args:
+        if args and args != ["总场次"]:
             role = next((c["id"] for c in self.catalog.data["characters"]
                          if args[0] in (c["name"], c["title"], c["id"])), None)
             if role is None:
@@ -961,9 +962,9 @@ class QueryCommands:
         self.store.touch(self.actor(event), channel)
         rows = [(f"{i}. {name}", f"{count} 场 · UID {uid}")
                 for i, (uid, name, count) in enumerate(self.store.ranking(channel, role), start=1)]
-        scope = "本机器人" if global_board else "本群"
-        metric = self.hero_name(role) if role else "角色总场次"
-        return f"星趴{scope}排行", metric, rows or [("暂无场次", "登录用户查询场次后会收录到排行。")]
+        title = f"星趴{scope}排行" if role else f"{scope}总场次排行"
+        metric = self.hero_name(role) if role else "全部角色场次合计 · 前 20 名"
+        return title, metric, rows or [("暂无场次", "登录用户查询场次后会收录到排行。")]
 
     async def total_board(self, event, args):
         return await self.leaderboard(event, args, global_board=True)

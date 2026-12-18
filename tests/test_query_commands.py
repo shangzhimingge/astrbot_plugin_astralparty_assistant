@@ -955,3 +955,31 @@ def test_weekly_unknown_results_and_no_sample(plugin):
     text = send(plugin.group_report, event)
     assert "3 人次" in text and "胜负未返回" in text and "暂无满 3 局" in text
     assert "暂无星币结算明细" in text and "暂无主动放弃记录" in text
+
+
+def test_ranking_defaults_and_explicit_modes(plugin):
+    q = plugin.query
+    event = QQEvent()
+    for i, counts in enumerate([(9, 0), (7, 5), (6, 2), (5, 3), (20, 0)]):
+        actor, uid = f"qq:{12345678+i}", str(10001+i)
+        q.store.verify(actor, uid)
+        q.store.touch(actor, "test-qq:group-a" if i < 4 else "test-qq:group-b")
+        q.save_counts(actor, uid, f"玩家{i}", {"roleCard": {
+            "122": {"defId": 122, "fightCount": counts[0]},
+            "101": {"defId": 101, "fightCount": counts[1]}}})
+    default = send(plugin.group_ranking, event)
+    assert default == send(plugin.group_ranking, event, "全角色")
+    assert "本群全角色排行" in default and "玩家4" not in default
+    report = asyncio.run(q.leaderboard(event, []))
+    tops = {key: rows for key, _, rows in report.items}
+    assert [r[2] for r in tops["122"]] == [9, 7, 6]
+    assert [r[2] for r in tops["101"]] == [5, 3, 2]
+    total = send(plugin.bot_ranking, event)
+    assert "本机器人总场次排行" in total and "12 场" in total
+    assert total.index("玩家4") < total.index("玩家1") < total.index("玩家0")
+    local = send(plugin.group_ranking, event, "总场次")
+    assert "本群总场次排行" in local and "玩家4" not in local
+    assert "玩家4" in send(plugin.bot_ranking, event, "全角色")
+    assert "玩家4" not in send(plugin.group_ranking, event, "122")
+    assert "群里" in send(plugin.group_ranking, QQEvent(group=""))
+    assert total == send(plugin.bot_ranking, QQEvent(group=""))
