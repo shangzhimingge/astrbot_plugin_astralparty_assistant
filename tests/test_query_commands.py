@@ -154,6 +154,21 @@ def test_hands_only_show_public_running_coop_and_preserve_missing_cards(plugin):
     assert "没有进行中的对局" in send(plugin.player_hands, QQEvent())
 
 
+def test_queue_shortcuts_share_state_permissions_and_switch(plugin):
+    leader, other = QQEvent(), QQEvent("87654321")
+    send(plugin.team_queue, leader)
+    send(plugin.team_queue, other)
+    assert "仅队首" in send(plugin.queue_depart, other)
+    assert "已退出" in send(plugin.queue_leave, other)
+    assert "1/4" in send(plugin.team_queue, leader, "列表")
+    assert "已发车" in send(plugin.queue_depart, leader)
+    assert "0/4" in send(plugin.team_queue, other, "列表")
+    leader.admin = True
+    send(plugin.group_settings, leader, "关闭", "等车")
+    for command in (plugin.queue_leave, plugin.queue_depart):
+        assert "已在本群关闭" in send(command, other)
+
+
 def test_four_unique_players_dispatch_once_and_owner_controls_group(plugin):
     events = [QQEvent(str(10000000 + i)) for i in range(4)]
     assert "1/4" in send(plugin.team_queue, events[0])

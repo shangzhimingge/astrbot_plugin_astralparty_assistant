@@ -296,6 +296,18 @@ class MyPlugin(Star):
         async for result in self.query.run(event, "等车", [v for v in (first, minutes) if v]):
             yield result
 
+    @filter.command("趴跑路", alias={"星趴跑路"})
+    async def queue_leave(self, event: AstrMessageEvent):
+        """退出本群等车队伍。"""
+        async for result in self.team_queue(event, "退出"):
+            yield result
+
+    @filter.command("趴发车", alias={"星趴发车"})
+    async def queue_depart(self, event: AstrMessageEvent):
+        """按等车权限提前发车。"""
+        async for result in self.team_queue(event, "发车"):
+            yield result
+
     @filter.command("趴等车帮助", alias={"星趴等车帮助"})
     async def queue_help(self, event: AstrMessageEvent):
         """查看本群等车设置和用法。"""

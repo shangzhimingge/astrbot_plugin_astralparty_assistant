@@ -22,8 +22,8 @@ def queue_help(ttl, interval, enabled):
         ("01", "本群组队 · 无需登录", [
             ("/趴等车", "加入一次，重复发送不重排"),
             ("/趴等车 列表", "只看名单，不加入"),
-            ("/趴等车 退出", "退出当前队伍"),
-            ("/趴等车 发车", "队首提前发车，满四人自动发车"),
+            ("/趴等车 退出  ·  /趴跑路", "退出当前队伍"),
+            ("/趴等车 发车  ·  /趴发车", "队首提前发车，满四人自动发车"),
             ("发车后清空本群队列", "仅提醒，请自行在游戏内组队")]),
         ("02", "群主或 AstrBot 管理员", [
             ("/趴等车 清理 90", "按入队时间计，至少 10 分钟"),
@@ -197,5 +197,5 @@ class Waiting:
                 for _, name, stamp, status, game, rate in entries]
         if notice != "当前等车列表":
             notice = "趴等车  /  " + notice
-        rows.append(("/趴等车 · 加入", "/趴等车 退出 / 列表 / 发车　·　/趴等车帮助"))
+        rows.append(("/趴等车 · 加入", "/趴等车 列表　·　/趴跑路　·　/趴发车　·　/趴等车帮助"))
         return Report("waiting", f"{notice}  ·  {len(room)}/4", timing(ttl, interval), entries, rows)
