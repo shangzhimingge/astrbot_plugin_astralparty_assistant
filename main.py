@@ -24,6 +24,7 @@ class MyPlugin(Star):
         data_dir = StarTools.get_data_dir(PLUGIN_ID)
         self.catalog = CatalogStore(data_dir / "catalog.json", config)
         self.query = QueryCommands(data_dir, config, self.catalog)
+        self.query.waitlist.send = getattr(context, "send_message", None)
         self._update_task = None
         self._catalog_settings_changed = asyncio.Event()
         self.avatars = AvatarCache(data_dir / "avatars")
@@ -290,9 +291,15 @@ class MyPlugin(Star):
             yield result
 
     @filter.command("趴等车", alias={'星趴等车'})
-    async def team_queue(self, event: AstrMessageEvent, first: str = ""):
-        """四人拼车队列。"""
-        async for result in self.query.run(event, "等车", [v for v in [first] if v]):
+    async def team_queue(self, event: AstrMessageEvent, first: str = "", minutes: str = ""):
+        """加入本群等车，或查看列表、退出、发车及调整时间。"""
+        async for result in self.query.run(event, "等车", [v for v in (first, minutes) if v]):
+            yield result
+
+    @filter.command("趴等车帮助", alias={"星趴等车帮助"})
+    async def queue_help(self, event: AstrMessageEvent):
+        """查看本群等车设置和用法。"""
+        async for result in self.query.run(event, "等车", ["帮助"]):
             yield result
 
     @filter.command("星趴视奸", alias={'星趴关注'})

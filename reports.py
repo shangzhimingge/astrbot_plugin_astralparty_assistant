@@ -30,25 +30,29 @@ QUICK = [
         ("/星趴随机 2辅2c", "合作地图 + 四人阵容"),
         ("/星趴角色  ·  /星趴地图", "单独抽取"),
         ("/星趴队伍 1辅3c", "指定定位组队"),
-        ("/趴等车 加入", "四人到齐提醒发车")]),
-    ("绑定 UID", "玩家查询", [
-        ("/UID 1234567", "绑定并查看玩家资料卡"),
-        ("/星趴数据  ·  /星趴查公会", "玩家资料与公会信息"),
+        ("/趴等车", "加入本群队伍，满四人自动发车"),
+        ("/趴等车 列表  ·  /趴等车 退出", "只看名单或退出队伍"),
+        ("/趴等车帮助", "查看清理时间和广播设置")]),
+    ("绑定后默认查本人", "玩家查询", [
+        ("/UID 1234567  ·  /UID", "绑定账号或查看当前资料卡"),
+        ("/uid?1234567", "仅查看，不更改绑定"),
+        ("/星趴数据 [UID/@群友]", "查看等级、状态和胜率"),
+        ("/星趴查公会 名称或ID", "查询公会资料"),
         ("/星趴战绩  ·  /星趴历史战绩", "最近十局与归档"),
-        ("/星趴评分", "最近结束的一局，回放补齐七项"),
+        ("/星趴评分", "最近结束的一局，有回放则补查"),
         ("/星趴评分 1", "查战绩图中编号 1（0–9）"),
         ("/星趴手牌", "查看进行中的合作对局")]),
     ("群聊或私聊", "个人登录", [
-        ("/星趴登录", "扫码自动确认，未响应加“确认”"),
+        ("/星趴登录", "扫码后自动确认，建议私聊"),
         ("/星趴场次", "查看场次和注册时间"),
         ("/星趴好友  ·  /星趴我的公会", "好友可在群内查，公会限私聊"),
         ("/星趴小镇 3", "私聊确认后执行三次")]),
     ("群内互动", "排行与关注", [
         ("/星趴排行", "本群全角色排行 · 各前三名"),
-        ("/星趴战报", "本群本周四项榜单"),
+        ("/星趴战报 [本周/上周]", "本群已绑定玩家的归档战绩"),
         ("/星趴总排行", "本机器人总场次排行"),
         ("/星趴关注  ·  /星趴群关注", "查看状态"),
-        ("/趴管理", "查看本群开关")]),
+        ("/趴管理", "群主或管理员查看本群开关")]),
 ]
 DETAIL = [
     ("01", "地图与阵容", [
@@ -63,27 +67,29 @@ DETAIL = [
         ("/星趴数据 [目标]  ·  /星趴手牌 [目标]", "手牌仅限公开合作局"),
         ("/星趴战绩 [目标] [0–9]", "附序号查看单局详情"),
         ("/星趴历史战绩 [目标] 页 2", "每页十局，按本地归档"),
-        ("/星趴评分 [目标]", "最近结束的一局，回放补齐七项"),
+        ("/星趴评分 [目标]", "最近结束的一局，有回放则补查"),
         ("/星趴评分 [目标] 1", "查战绩图中编号 1（0–9）"),
-        ("贡献评分 · 按队内占比计算", "输出、治疗、击杀、转账"),
+        ("评分缺失时按队内贡献估算", "统计不足显示 —，不算作 0"),
         ("/星趴评分 诊断 [0–9/实时]", "私聊检查统计与回放状态")]),
-    ("03", "个人账号 · 登录后使用", [
-        ("/星趴登录 [确认/退出]", "扫码自动确认，可在原会话手动确认"),
+    ("03", "个人登录与账号功能", [
+        ("/星趴登录 [确认/退出]", "未自动确认时在原会话确认"),
         ("/星趴其他端登录 [渠道]", "以授权页实际选项为准"),
-        ("/星趴场次", "显示注册时间并更新排行"),
+        ("/星趴场次", "登录后查注册时间和角色场次"),
         ("/星趴小镇 [1–10/确认]", "私聊，默认十次，需确认"),
         ("/星趴好友 [页码]  ·  /星趴我的公会", "好友群聊可查，公会限私聊"),
         ("/星趴好友 诊断", "私聊检查下线时间异常及字段格式")]),
     ("04", "社交与排行", [
         ("/星趴查公会 名称或ID", "搜索公会或按 ID 查询"),
-        ("/趴等车 [加入/退出/列表]", "等待半小时后失效"),
+        ("/趴等车  ·  /趴等车 列表", "加入队伍或只看本群名单"),
+        ("/趴等车 退出  ·  /趴等车 发车", "退出队伍或由队首提前发车"),
+        ("/趴等车帮助", "查看当前设置与管理指令"),
         ("/星趴战报 [本周/上周]", "同 /星趴群战报 · 周一至周日"),
-        ("/星趴排行 [角色名/总场次]", "默认本群各角色前三"),
+        ("/星趴排行 [角色名/总场次]", "默认各角色前三，指定角色前 20"),
         ("/星趴总排行 [角色名/全角色]", "默认本机器人总场次前 20 名"),
-        ("/星趴关注 [UID/-UID] [页 N]", "添加、移除或查看关注"),
+        ("/星趴关注 [UID/-UID/页 N]", "添加、移除或分页查看关注"),
         ("/星趴群关注 [页 N]", "本群近期活跃用户")]),
     ("05", "管理指令", [
-        ("/趴管理 [启用/关闭 指令或全部]", "本群开关"),
+        ("/趴管理 [启用/关闭 指令或全部]", "群主或管理员设置本群开关"),
         ("/星趴Bot登录 [确认]", "管理员私聊授权查询账号"),
         ("/星趴更新", "管理员立即同步图鉴")]),
 ]
@@ -137,7 +143,7 @@ def guide(detailed=False):
     rows = [(title, "\n".join(f"{key}　{desc}" for key, desc in entries))
             for _, title, entries in groups]
     return Report("guide", "星趴详细帮助" if detailed else "星趴帮助",
-                  "目标可填 UID 或 @群友，留空查询本人" if detailed else "发送 /星趴详细帮助 查看完整用法",
+                  "目标填 UID 或 @群友，留空查本人；方括号内为可选参数" if detailed else "发送 /星趴详细帮助 查看完整用法",
                   groups, rows)
 
 
@@ -145,7 +151,7 @@ def draw_guide(font, report):
     page = Canvas(font, 1120, 270 + sum(120+60*len(g[2]) for g in report.items),
                   report.title, report.subtitle)
     for i, key in enumerate(("101", "102", "122")):
-        page.avatar(key, 826+93*i, 103, 39)
+        page.avatar(key, 856+88*i, 83, 35)
     y = 202
     for tag, title, entries in report.items:
         page.box(28, y, 1064, 100+60*len(entries))
@@ -164,6 +170,34 @@ def level_label(level, breakthrough):
     if level is None:
         return "等级待确认"
     return f"Lv.{level}" + ("★" if breakthrough else "")
+
+
+def draw_waiting(font, report):
+    count = len(report.items)
+    y = 202 + max(1, count) * 148
+    page = Canvas(font, 960, y+240, report.title, report.subtitle)
+    if not count:
+        page.box(28, 202, 904, 132)
+        page.text(480, 268, "还没有人等车，发送 /趴等车 加入", 30, GRAY, 840, "mm")
+    for i, (actor, name, stamp, status, game, rate) in enumerate(report.items):
+        top = 202 + i*148
+        page.box(28, top, 904, 132)
+        page.portrait(report, actor, name, 102, top+66, 45)
+        page.text(172, top+40, name, 31, INK, 530, bold=True)
+        page.text(900, top+40, f"{stamp} 入队", 23, GRAY, 180, "rm")
+        color = "#097450" if status in ("在线", "忙碌") or status.startswith("在房间") else GRAY
+        page.pen.ellipse((173, top+84, 187, top+98), fill=color)
+        page.text(200, top+90, status, 23, color, 156)
+        if game != "—":
+            page.text(370, top+90, game, 24, ROSE, 372)
+        page.text(900, top+90, "胜率 " + rate, 23, GRAY, 150, "rm")
+    for i, command in enumerate(("/趴等车", "/趴等车 退出", "/趴等车 发车")):
+        x = 28+i*306
+        page.box(x, y, 292, 74, "#FFF5F8", "#FFC2D4")
+        page.text(x+146, y+37, command, 26, ROSE, 270, "mm", True)
+    page.text(480, y+126, "查看名单  /趴等车 列表     ·     /趴等车帮助     ·     /星趴帮助",
+              24, GRAY, 900, "mm")
+    return page
 
 
 def draw_profile(font, report):
@@ -424,7 +458,7 @@ def draw_weekly(font, report):
 def render_report(report, folder, font_path=""):
     if len(report.items) > (120 if report.kind == "friends" else 100):
         raise ValueError("内容较多，改用分段文字。")
-    painter = {"profile":draw_profile,"guide":draw_guide,"counts":draw_counts,"matches":draw_matches,"ranks":draw_ranks,"ranking":draw_ranking,
+    painter = {"waiting":draw_waiting,"profile":draw_profile,"guide":draw_guide,"counts":draw_counts,"matches":draw_matches,"ranks":draw_ranks,"ranking":draw_ranking,
                "weekly":draw_weekly,"friends":draw_friends,"scores":draw_scores}
     return painter[report.kind](find_font(font_path),report).export(Path(folder))
 

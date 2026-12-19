@@ -22,6 +22,7 @@ from .query_models import (METRICS, account_profile, clean, contribution_scores,
                            room_players, score_diagnostic, friend_diagnostic, friend_is_online,
                            friend_sort_key, time_label)
 from .query_store import QueryStore
+from .waiting import Waiting
 from .weekly import weekly_report, fill_weekly_names
 from .member_avatars import MemberAvatars
 from .friends import enrich_friends, friend_lines
@@ -36,7 +37,6 @@ SWITCHES = {
 }
 LOGIN_TIMEOUT = 900
 LOGIN_INTERVAL = 5
-QUEUE_TIMEOUT = 1800
 
 
 @dataclass
@@ -62,25 +62,25 @@ class LoginRequest:
 
 HELP = """🌟 星趴详细帮助
 地图与阵容｜/星趴随机 [模式] [组合]
-UID 绑定｜/UID <游戏UID>　/UID 解绑
+UID 绑定｜/UID 游戏UID 保存绑定，/UID 查看资料卡，/UID 解绑
 战绩查询｜/星趴战绩 [UID/@] [0–9]
 合作观战手牌｜/星趴手牌 [UID/@] 查看进行中的合作对局
-群内等车｜/趴等车 [加入/退出/列表]
+群内等车｜/趴等车 加入，满四人自动发车；/趴等车 列表、退出、发车　/趴等车帮助
 场次排行｜/星趴排行 本群各角色前三　/星趴总排行 本机器人总场次
 
 单项抽取：/星趴角色　/星趴地图 [模式]　/星趴队伍 2辅2c
 资料：/uid?<游戏UID> 仅查玩家资料卡　/星趴数据 [UID/@]
 对局：/星趴历史战绩 [UID/@] [页 N]
-评分：/星趴评分 查最近结束的一局，自动从回放补齐七项统计，贡献评分按队内占比计算；/星趴评分 1 查战绩图中编号 1（0–9）
-私聊诊断：/星趴评分 诊断 [0–9/实时]　/星趴好友 诊断
-群聊或私聊：/星趴登录 [确认/退出]（扫码自动检测，未响应时手动确认）　/星趴其他端登录　/星趴场次
+评分：/星趴评分 查最近结束的一局，有回放时尝试补齐七项统计，贡献评分按队内占比计算；/星趴评分 1 查战绩图中编号 1（0–9）
+私聊诊断：/UID 诊断　/星趴评分 诊断 [0–9/实时]　/星趴好友 诊断
+群聊或私聊：/星趴登录 [确认/退出]（扫码自动检测，未响应时手动确认）　/星趴其他端登录　/星趴场次（含注册时间）
 私聊：/星趴小镇 [次数]（需确认）
 群战报：/星趴战报 [本周/上周]（同 /星趴群战报）
 关注：/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
 社交：/星趴查公会 名称或ID　/星趴我的公会（私聊）　/星趴好友 [页码]（群聊可用）
 本群总场次：/星趴排行 总场次　指定角色：/星趴排行 角色名
 全角色前三：/星趴排行 全角色　/星趴总排行 全角色
-管理：/趴管理 [启用/关闭 指令或全部]
+群主或管理员：/趴管理 [启用/关闭 指令或全部]
 管理员私聊 /星趴Bot登录 [确认]
 /星趴图鉴状态　/星趴更新"""
 
@@ -167,7 +167,7 @@ class QueryCommands:
         self.api = AstralAPI(config)
         self.replays = ReplayClient()
         self.pending = {}
-        self.queue = {}
+        self.waitlist = Waiting(self)
         self.group_scans = {}
         self.friend_profiles = {}
         self.member_avatars = MemberAvatars()
@@ -224,7 +224,7 @@ class QueryCommands:
             if self.store.uid(actor):
                 self.store.touch(actor, channel_of(event))
             self.cleanup_pending()
-            if not self.enabled(event, command) and command != "管理":
+            if not self.enabled(event, command) and command != "管理" and not (command == "等车" and args == ["帮助"]):
                 yield event.plain_result("该功能已在本群关闭。")
                 return
             if command in {"场次", "小镇", "好友", "我的公会"} or (command == "视奸" and args[:1] == ["好友"]):
@@ -1068,26 +1068,8 @@ class QueryCommands:
         return await self.leaderboard(event, args, global_board=True)
 
     async def waiting(self, event, args):
-        channel = require_group(event)
-        actor = self.actor(event)
-        action = args[0] if len(args) == 1 else "加入" if not args else ""
-        if action not in ("加入", "退出", "列表"):
-            raise ValueError("用法：/趴等车 [加入/退出/列表]")
-        now = time.monotonic()
-        room = self.queue.setdefault(channel, {})
-        for key, (timestamp, _) in list(room.items()):
-            if now - timestamp > QUEUE_TIMEOUT:
-                room.pop(key)
-        if action == "退出":
-            room.pop(actor, None)
-        elif action == "加入" and actor not in room:
-            room[actor] = now, clean(event.get_sender_name(), "群友")
-        self.store.touch(actor, channel)
-        names = [v[1] for v in room.values()]
-        if len(names) == 4:
-            room.clear()
-            return "🚗 四人到齐，发车！\n" + "、".join(names)
-        return f"🚗 等车 {len(names)}/4" + ("\n" + "、".join(names) if names else "")
+        return await self.waitlist.handle(event, require_group(event), self.actor(event), args,
+                                          self.can_manage(event))
 
     async def scan(self, uid_list, page, title):
         uids = uid_list[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
@@ -1284,13 +1266,17 @@ class QueryCommands:
         self.store.touch(actor, channel)
         return await self.scan(self.store.active_uids(channel), page, "星趴群成员状态")
 
-    async def manage(self, event, args):
-        channel = require_group(event)
+    @staticmethod
+    def can_manage(event):
         raw = event.message_obj.raw_message
         role = first(raw, "sender", default=getattr(raw, "sender", None))
         owner = (event.get_platform_name() == "aiocqhttp"
                  and first(role, "role", default=getattr(role, "role", None)) == "owner")
-        if not (owner or event.is_admin()):
+        return owner or event.is_admin()
+
+    async def manage(self, event, args):
+        channel = require_group(event)
+        if not self.can_manage(event):
             return "仅群主或 AstrBot 管理员可以更改群内命令开关。"
         if not args:
             disabled = self.store.disabled_commands(channel)
@@ -1300,6 +1286,8 @@ class QueryCommands:
             return "可管理指令：" + "、".join(sorted(SWITCHES))
         command = "*" if args[1] == "全部" else args[1]
         self.store.set_enabled(channel, command, args[0] == "启用")
+        if args[0] == "关闭" and command in ("*", "等车"):
+            self.waitlist.stop(channel)
         return f"本群已{args[0]}{args[1]}。"
 
     async def archive(self):
@@ -1333,6 +1321,7 @@ class QueryCommands:
                 await task
 
     async def close(self):
+        await self.waitlist.close()
         await self.stop_archive()
         await self.clear_pending()
         await self.api.close()

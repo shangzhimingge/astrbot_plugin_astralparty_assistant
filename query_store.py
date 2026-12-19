@@ -176,6 +176,14 @@ class QueryStore:
             return [uid for (uid,) in db.execute(
                 "SELECT uid FROM subscription WHERE scope=? ORDER BY uid LIMIT 120", (scope,))]
 
+    def queue_times(self, channel, values=None):
+        key = "waiting:" + channel
+        with self.db() as db:
+            if values is not None:
+                db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, json.dumps(values)))
+            row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            return tuple(json.loads(row[0])) if row else (90, 0)
+
     def is_disabled(self, channel, command):
         if not channel:
             return False

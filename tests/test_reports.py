@@ -243,3 +243,96 @@ def test_uid_single_profile_image(plugin):
     report = asyncio.run(q.uid(event, ["?1234567"]))
     assert "离线" in report.subtitle and report.role == "122"
     assert [v for _, v in report.items[1:]] == ["886", "717", "80.93%", "38", "440", "1635"]
+
+
+def test_waiting_cards_and_help(plugin):
+    event = QQEvent()
+    sizes = capture(event)
+    assert send(plugin.team_queue, event) == ""
+    assert send(plugin.team_queue, event, "列表") == ""
+    assert send(plugin.team_queue, event, "退出") == ""
+    assert send(plugin.queue_help, event) == ""
+    assert len(sizes) == 4 and sizes[0][1][0] == 960
+    assert all(not Path(message[1]).exists() for message in event.sent)
+
+
+def test_waiting_settings_and_early_start(plugin):
+    q = plugin.query
+    a, b = QQEvent(), QQEvent("87654321")
+    plugin.config["image_output"] = False
+    assert "私聊" not in send(plugin.queue_help, a)
+    assert "群里" in send(plugin.team_queue, QQEvent(group=""))
+    assert "仅群主" in send(plugin.team_queue, b, "广播", "10")
+    a.admin = True
+    assert "180" in send(plugin.team_queue, a, "广播", "181")
+    assert "10" in send(plugin.team_queue, a, "清理", "9")
+    assert "设置已保存" in send(plugin.team_queue, a, "清理", "0")
+    assert "每 10 分钟" in send(plugin.team_queue, a, "广播", "10")
+    assert q.store.queue_times("test-qq:group-a") == (0, 10)
+    assert q.store.queue_times("test-qq:group-b") == (90, 0)
+    assert "加入成功" in send(plugin.team_queue, a)
+    assert "已在队中" in send(plugin.team_queue, a)
+    assert "2/4" in send(plugin.team_queue, b)
+    assert "仅队首" in send(plugin.team_queue, b, "发车")
+    assert "已发车" in send(plugin.team_queue, a, "发车")
+    assert "0/4" in send(plugin.team_queue, b, "列表")
+    send(plugin.team_queue, b)
+    send(plugin.group_settings, a, "关闭", "等车")
+    assert "已关闭" in send(plugin.queue_help, b)
+    assert not q.waitlist.rooms
+
+
+def test_waiting_enrichment_and_broadcast(plugin, monkeypatch):
+    import sys
+    from unittest.mock import Mock
+    q = plugin.query
+    event = QQEvent()
+    q.store.bind(q.actor(event), "1234567", "test-qq:group-a")
+    monkeypatch.setattr(type(q.api), "configured", True)
+    q.api.player = AsyncMock(return_value={"PlayerInfo": {
+        "playerId": "1234567", "isOnline": False, "name": "测试", "lv": 34}})
+    q.api.display = AsyncMock(return_value={"showData": {"statistics": {"fightCount": 100, "winFightCount": 97}}})
+    chain = Mock()
+    monkeypatch.setattr(sys.modules["astrbot.api.event"], "MessageChain", lambda: chain, raising=False)
+    q.waitlist.send = AsyncMock()
+    channel = "test-qq:group-a"
+
+    async def run():
+        report = await q.waiting(event, [])
+        assert report.items[0][3:] == ["离线", "测试  Lv.34", "97%"]
+        room = q.waitlist.rooms[channel]
+        await q.waitlist.broadcast(channel, "mock-origin", room, 90, 10)
+        q.waitlist.send.assert_awaited_once_with("mock-origin", chain.file_image.return_value)
+        assert not Path(chain.file_image.call_args.args[0]).exists()
+        q.api.display.side_effect = asyncio.TimeoutError()
+        report = await q.waiting(event, ["列表"])
+        assert report.items[0][-1] == "—"
+        actor = q.actor(event)
+        joined, stamp, name = room[actor]
+        room[actor] = (joined-5401, stamp, name)
+        assert not (await q.waiting(event, ["列表"])).items
+        await q.waitlist.close()
+        assert not q.waitlist.tasks
+
+    asyncio.run(run())
+
+
+def test_waiting_timer_stops_at_expiry(plugin, monkeypatch):
+    module = importlib.import_module(reports.__package__ + ".waiting")
+    queue = plugin.query.waitlist
+    queue.rooms["room"] = {"member": (0, "08:00", "队员")}
+    queue.send = AsyncMock()
+    queue.broadcast = AsyncMock()
+    clock = [0]
+
+    async def tick(seconds):
+        assert seconds == 600
+        clock[0] += seconds
+        assert clock[0] <= 1200
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(module, "asyncio", SimpleNamespace(sleep=tick))
+    asyncio.run(queue.timer("room", "origin", 20, 10))
+    queue.broadcast.assert_awaited_once()
+    assert queue.broadcast.await_args.args[:2] == ("room", "origin")
+    assert not queue.rooms
