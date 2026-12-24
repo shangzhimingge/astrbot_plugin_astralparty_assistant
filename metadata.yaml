@@ -1,7 +1,7 @@
 name: astrbot_plugin_astralparty_assistant
 display_name: 《吉星派对》助手
 desc: 《吉星派对》地图与阵容抽取、UID 绑定、战绩查询、合作观战手牌、群内等车、场次排行与群战报。
-version: v1.18.1
+version: v1.19.0
 author: shangzhimingge
 repo: https://github.com/shangzhimingge/astrbot_plugin_astralparty_assistant
 support_platforms:
