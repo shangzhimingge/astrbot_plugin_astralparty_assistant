@@ -266,11 +266,31 @@ class MyPlugin(Star):
         async for result in self.query.run(event, "小镇", [v for v in [first] if v]):
             yield result
 
-    @filter.command("星趴场次", alias={"趴场次"})
+    @filter.command("星趴场次", alias={"趴场次"}, priority=1)
     async def player_fights(self, event: AstrMessageEvent):
         """查询已授权账号角色场次。"""
-        async for result in self.query.run(event, "场次", [v for v in [] if v]):
-            yield result
+        logger.debug("星趴场次：已匹配指令")
+        failure = "场次查询失败，请稍后重试。若持续失败，请管理员查看「星趴场次」日志。"
+        try:
+            # card() already sends the image. Only text replies reach this list.
+            replies = [reply async for reply in self.query.run(event, "场次", [])]
+        except Exception as exc:
+            logger.warning("星趴场次：查询异常（%s）", type(exc).__name__)
+            replies = [event.plain_result(failure)]
+
+        for reply in replies:
+            if not reply.get_plain_text().strip():
+                logger.warning("星趴场次：查询返回空文本")
+                reply = event.plain_result(failure)
+            try:
+                # Use the same direct delivery as the card so text cannot be
+                # emptied by reply formatting and leave the default LLM to answer.
+                await event.send(reply)
+            except Exception as exc:
+                logger.warning("星趴场次：直发失败，改用常规回复（%s）", type(exc).__name__)
+                yield reply
+        # Stop only after AstrBot has processed any fallback yield.
+        event.stop_event()
 
     @filter.command("星趴群战报", alias={"星趴战报", "趴战报", "趴群战报", "群战报"})
     async def group_report(self, event: AstrMessageEvent, period: str = ""):

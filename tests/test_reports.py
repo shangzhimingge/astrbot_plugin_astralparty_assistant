@@ -97,6 +97,8 @@ def test_counts_and_podium_scope(plugin):
     sizes = capture(event)
     assert send(plugin.player_fights, event) == ""
     assert len(sizes) == 1
+    assert event.stopped
+    query.api.login.assert_awaited_once_with("qq:12345678")
 
 
 def test_guild_and_friends_are_scoped(plugin):

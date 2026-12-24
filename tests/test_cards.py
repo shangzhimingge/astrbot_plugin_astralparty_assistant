@@ -122,8 +122,14 @@ def load_plugin(monkeypatch, tmp_path, *, context=None, config=None):
     events = types.ModuleType("astrbot.api.event")
     def decorator(*args, **kwargs):
         return lambda fn: fn
+    def command(name, *, alias=None, priority=0, **kwargs):
+        def register(fn):
+            fn.command_names = {name, *(alias or ())}
+            fn.priority = priority
+            return fn
+        return register
     events.filter = types.SimpleNamespace(
-        command=decorator, regex=decorator, permission_type=decorator,
+        command=command, regex=decorator, permission_type=decorator,
         PermissionType=types.SimpleNamespace(ADMIN="admin"),
     )
     events.AstrMessageEvent = object
@@ -149,15 +155,25 @@ def load_plugin(monkeypatch, tmp_path, *, context=None, config=None):
     return module.MyPlugin(context, {"auto_update": False} if config is None else config)
 
 
+class PlainResult(tuple):
+    def get_plain_text(self):
+        return self[1]
+
+
 class Event:
     def __init__(self, fail_send=False):
         self.sent = []
         self.fail_send = fail_send
+        self.stopped = False
+
+    def stop_event(self):
+        self.stopped = True
+
     def get_group_id(self):
         return ""
 
     def plain_result(self, text):
-        return ("text", text)
+        return PlainResult(("text", text))
     def image_result(self, path):
         return ("image", path)
     async def send(self, message):

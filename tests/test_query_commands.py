@@ -54,7 +54,9 @@ def plugin(monkeypatch, tmp_path):
 
 
 def send(handler, event, *args):
-    return "\n".join(result[1] for result in asyncio.run(collect(handler(event, *args))))
+    start = len(event.sent)
+    yielded = asyncio.run(collect(handler(event, *args)))
+    return "\n".join(result[1] for result in [*event.sent[start:], *yielded] if result[0] == "text")
 
 
 def player(uid="1234567", **kwargs):
@@ -239,7 +241,7 @@ def test_guest_gets_login_instructions_before_api(plugin, handler, args):
     result = send(getattr(plugin, handler), event, *args)
     assert "/星趴登录" in result and "/星趴登录 确认" in result
     plugin.query.api.request.assert_not_awaited()
-    assert event.sent == []
+    assert len(event.sent) == (1 if handler == "player_fights" else 0)
 
 
 def test_group_login_limited_to_same_sender_and_group(plugin):
@@ -1063,6 +1065,66 @@ def test_weekly_missing_owner_resolves_once(plugin):
     q.api.player.assert_awaited_once_with(q.bot_id, "1234567")
     q.api.player.side_effect = asyncio.TimeoutError()
     assert "UID 1234567" in send(plugin.group_report, QQEvent())
+
+
+@pytest.mark.parametrize("message", ["/趴场次", "/星趴场次"])
+def test_counts_command_before_chat(plugin, message):
+    command = message.removeprefix("/")
+    handlers = [fn for fn in vars(type(plugin)).values()
+                if command in getattr(fn, "command_names", ())]
+    assert handlers == [type(plugin).player_fights]
+    assert handlers[0].priority > 0
+    event = QQEvent()
+    plugin.query.api.login = AsyncMock()
+    assert asyncio.run(collect(handlers[0](plugin, event))) == []
+    assert len(event.sent) == 1 and "/星趴登录" in event.sent[0][1]
+    assert event.stopped
+    plugin.query.api.login.assert_not_awaited()
+
+
+def test_counts_blank_response_is_not_sent_to_chat(plugin):
+    q = plugin.query
+    q.store.verify("qq:12345678", "1234567")
+    q.api.login = AsyncMock(side_effect=ValueError())
+    event = QQEvent()
+    assert asyncio.run(collect(plugin.player_fights(event))) == []
+    assert len(event.sent) == 1 and "场次查询失败" in event.sent[0][1]
+    assert event.stopped
+    q.api.login.assert_awaited_once_with("qq:12345678")
+
+
+def test_counts_send_failure_yields_before_stopping(plugin):
+    event = QQEvent()
+    event.fail_send = True
+
+    async def dispatch():
+        replies = []
+        async for result in plugin.player_fights(event):
+            assert not event.stopped  # Otherwise AstrBot discards the yielded reply.
+            replies.append(result)
+        assert event.stopped
+        return replies
+
+    replies = asyncio.run(dispatch())
+    assert len(replies) == 1 and "/星趴登录" in replies[0][1]
+
+
+def test_counts_disabled_and_unexpected_error_do_not_fall_through(plugin, caplog):
+    q = plugin.query
+    q.store.verify("qq:12345678", "1234567")
+    q.api.login = AsyncMock(side_effect=RuntimeError("private-error-detail"))
+    q.store.set_enabled("test-qq:group-a", "场次", False)
+    event = QQEvent()
+    assert "已在本群关闭" in send(plugin.player_fights, event)
+    assert event.stopped
+    q.api.login.assert_not_awaited()
+
+    event = QQEvent(group="")
+    text = send(plugin.player_fights, event)
+    assert event.stopped and "场次查询失败" in text
+    assert "RuntimeError" in caplog.text
+    assert "private-error-detail" not in text + caplog.text
+    q.api.login.assert_awaited_once_with("qq:12345678")
 
 
 def test_counts_registration_from_display(plugin):
