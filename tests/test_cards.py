@@ -222,6 +222,7 @@ def test_composition_command_outputs_assigned_roles(monkeypatch, tmp_path, comma
     assert len({s["name"] for s in data["slots"]}) == 4
     if command == "random":
         assert data["metadata"][1] == ("玩法", "合作挑战")
+        assert [key for key, _ in data["metadata"]] == ["地图", "玩法", "队伍", "阵容"]
 
 
 def test_composition_validation_and_text_fallback(monkeypatch, tmp_path):

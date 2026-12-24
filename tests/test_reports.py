@@ -223,7 +223,7 @@ def test_member_portraits_follow_scope_and_never_use_game_uid(plugin):
         assert "dst_uin=12345678&" in api.download.await_args.args[1]
         assert event.bot.call_action.await_count == 2
         q.store.touch("qq:87654321", "test-qq:98765")
-        assert not q.store.member_actors(["10001"], "test-qq:98765", weekly=True)
+        assert not q.store.member_actors(["10001"], "test-qq:98765", by_binding=True)
 
     asyncio.run(run())
 
@@ -265,6 +265,56 @@ def test_uid_single_profile_image(plugin):
     report = asyncio.run(q.uid(event, ["?1234567"]))
     assert "离线" in report.subtitle and report.role == "122"
     assert [v for _, v in report.items[1:]] == ["886", "717", "80.93%", "38", "440", "1635"]
+
+
+def test_uid_portrait_uses_bound_member_in_this_group(plugin):
+    api = importlib.import_module(reports.__package__ + ".member_avatars")
+    q = plugin.query
+    q.api.player = AsyncMock(return_value={"PlayerInfo": {"playerId": "1234567", "name": "长昵称" * 10}})
+    q.api.display = AsyncMock(return_value={"showData": {"favoriteHeroId": 122}})
+    color = (21, 110, 185)
+    api.download.return_value = Image.new("RGB", (100, 100), color)
+    owner = QQEvent(group="98765")
+    viewer = QQEvent("87654321", group="98765")
+    private = QQEvent("87654321", group="")
+    viewer.bot = SimpleNamespace(call_action=AsyncMock())
+    q.store.bind("qq:99887766", "1234567", "test-qq:11111")
+
+    async def profile(event, *args):
+        report = await q.uid(event, list(args))
+        await q.member_avatars.populate(report, event, q.store)
+        return report
+
+    async def run():
+        assert not (await profile(viewer, "?1234567")).photos  # only bound elsewhere
+        api.download.assert_not_awaited()
+        for report in (await profile(owner, "1234567"), await profile(owner),
+                       await profile(viewer, "?1234567")):
+            image = reports.draw_profile(plugin.config["font_path"], report).image
+            assert image.getpixel((103, 103)) == color
+            assert report.role == "122" and image.getpixel((103, 268)) != color
+        api.download.assert_awaited_once()
+        assert "dst_uin=12345678&" in api.download.await_args.args[1]
+        viewer.bot.call_action.assert_not_awaited()
+        assert q.store.uid("qq:87654321") is None
+        q.store.touch("qq:99887766", "test-qq:98765")
+        assert not (await profile(viewer, "?1234567")).photos  # ambiguous binding
+        assert not (await profile(private, "?1234567")).photos
+
+    asyncio.run(run())
+
+
+def test_uid_portrait_timeout_still_sends_image(plugin):
+    api = importlib.import_module(reports.__package__ + ".member_avatars")
+    api.download.side_effect = asyncio.TimeoutError()
+    q = plugin.query
+    q.api.player = AsyncMock(return_value={"PlayerInfo": {"playerId": "1234567", "name": "测试"}})
+    q.api.display = AsyncMock(return_value={"showData": {"likeCount": 0}})
+    event = QQEvent()
+    sizes = capture(event)
+    assert send(plugin.uid_command, event, "1234567") == ""
+    api.download.assert_awaited_once()
+    assert sizes == [("PNG", (960, 740))]
 
 
 def test_waiting_cards_and_help(plugin):

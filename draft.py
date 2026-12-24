@@ -116,14 +116,11 @@ class Round:
     kind: str
     heroes: tuple
     board: dict | None
-    difficulty: str = ""
 
     def text(self):
         lines = []
         if self.board:
             lines.append(f"地图：{self.board['name']} · {MODES[self.board['mode']]}")
-        if self.difficulty:
-            lines.append("难度：" + self.difficulty)
         if lineup := describe(self.heroes):
             lines.append("阵容：" + lineup)
         for i, hero in enumerate(self.heroes, 1):
@@ -144,13 +141,11 @@ def plan(store, kind, *args):
             raise CatalogError("模式请选择合作、对战、限时或全部")
         else:
             lineup.append(word)
-    heroes, board, difficulty = (), None, ""
+    heroes, board = (), None
     if kind == "character":
         heroes = (store.random_character(),)
     if kind in ("random", "team"):
         heroes = tuple(store.team(composition="".join(lineup)))
     if kind in ("map", "random"):
         board = store.random_map(mode or "pve")
-        if kind == "random" and board["mode"] == "pve" and board.get("difficulties"):
-            difficulty = random.choice(board["difficulties"])
-    return Round(kind, heroes, board, difficulty)
+    return Round(kind, heroes, board)

@@ -23,6 +23,7 @@ class Report:
     role: str | None = None
     photos: dict = field(default_factory=dict, repr=False)
     cards: dict = field(default_factory=dict, repr=False)
+    profile_actor: str = field(default="", repr=False)
 
 
 QUICK = [
@@ -205,7 +206,9 @@ def draw_waiting(font, report):
 
 
 def draw_profile(font, report):
-    page = Canvas(font, 960, 740, report.title, report.subtitle)
+    page = Canvas(font, 960, 740, report.title, report.subtitle, with_portrait=True)
+    page.pen.ellipse((53, 53, 153, 153), outline="#FFCCD9", width=3)
+    page.portrait(report, report.profile_actor, report.title, 103, 103, 45)
     page.box(28, 202, 904, 132, "#FFF7FA", "#FFD5E1")
     if report.role:
         page.avatar(report.role, 103, 268, 44)

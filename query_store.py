@@ -241,12 +241,12 @@ class QueryStore:
                 GROUP BY r.uid
             """, [channel, *uids]))
 
-    def member_actors(self, uids, channel, *, weekly=False):
+    def member_actors(self, uids, channel, *, by_binding=False):
         """Resolve only unambiguous accounts inside the report's original scope."""
         if not uids:
             return {}
-        # Weekly data follows UID bindings. Rankings follow verified role-count owners.
-        source = "binding" if weekly else "role_count"
+        # Profiles and weekly reports use UID bindings; rankings use verified count owners.
+        source = "binding" if by_binding else "role_count"
         marks = ",".join("?" for _ in uids)
         sql = f"""
             SELECT a.uid, MIN(a.actor) FROM {source} a

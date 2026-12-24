@@ -80,12 +80,10 @@ class AvatarCache:
             return await asyncio.to_thread(self._load, hero)
 
 
-async def prepare_card(team, board, kind, avatars, difficulty=""):
+async def prepare_card(team, board, kind, avatars):
     meta = []
     if board:
         meta.extend([("地图", board["name"]), ("玩法", MODES[board["mode"]])])
-    if difficulty:
-        meta.append(("难度", difficulty))
     if team:
         meta.append(("队伍", f"{len(team)} 人"))
     if layout := describe(team):
@@ -108,15 +106,17 @@ def find_font(custom=""):
 
 
 class Sheet:
-    def __init__(self, font, width, height, title, subtitle):
+    def __init__(self, font, width, height, title, subtitle, *, with_portrait=False):
         self.font = font
         self.image = Image.new("RGB", (width, height), PAPER)
         self.pen = ImageDraw.Draw(self.image)
         self.face = lru_cache(24)(lambda size: ImageFont.truetype(font, size))
         self.box(28, 26, width - 56, 154)
-        self.pen.rounded_rectangle((56, 58, 66, 111), 5, fill=PINK)
-        self.text(88, 82, title, 43, INK, width - 154, bold=True)
-        self.text(58, 140, subtitle, 26, GRAY, width - 115)
+        if not with_portrait:
+            self.pen.rounded_rectangle((56, 58, 66, 111), 5, fill=PINK)
+        title_x, subtitle_x = (174, 174) if with_portrait else (88, 58)
+        self.text(title_x, 82, title, 43, INK, width - title_x - 66, bold=True)
+        self.text(subtitle_x, 140, subtitle, 26, GRAY, width - subtitle_x - 57)
         self.text(width//2, height-34, "吉星派对助手    /    ASTRAL PARTY", 21, GRAY, anchor="mm")
 
     def box(self, x, y, w, h, color=WHITE, edge=LINE):
@@ -154,12 +154,13 @@ def export_png(image, folder):
 
 def render_card(data, output_dir, font_path=""):
     entries = data["slots"]
+    columns = 2 if len(data["metadata"]) == 4 else 3
     start = 326 if len(data["metadata"]) > 3 else 266
     sheet = Sheet(find_font(font_path), 960, start + 90 + 248 * len(entries), data["title"], "地图与阵容抽取")
     for n, (k, v) in enumerate(data["metadata"]):
-        x, y = 48 + (n % 3) * 296, 216 + 60 * (n // 3)
+        x, y = 48 + (n % columns) * (888 // columns), 216 + 60 * (n // columns)
         sheet.text(x, y, k, 23, ROSE)
-        sheet.text(x + 64, y, v, 27, width=224)
+        sheet.text(x + 64, y, v, 27, width=888 // columns - 72)
     for i, slot in enumerate(entries):
         top = start + i * 248
         sheet.box(36, top, 888, 226)

@@ -32,7 +32,7 @@ class MyPlugin(Star):
         register_settings_page(context, config, self.query, self.apply_settings)
 
     async def _publish(self, event, result):
-        model = await prepare_card(result.heroes, result.board, result.kind, self.avatars, result.difficulty)
+        model = await prepare_card(result.heroes, result.board, result.kind, self.avatars)
         try:
             path = await asyncio.to_thread(render_card, model, self.query.data_dir / "renders",
                                            self.config.get("font_path", ""))
@@ -154,7 +154,7 @@ class MyPlugin(Star):
 
     @filter.command("星趴随机", alias={"趴随机"})
     async def random(self, event: AstrMessageEvent, mode: str = "", composition: str = ""):
-        """一次抽取地图与四人阵容，常驻合作图附带难度。"""
+        """一次抽取地图与四人阵容，难度由玩家自选。"""
         async for reply in self._draw(event, "random", mode, composition):
             yield reply
 

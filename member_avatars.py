@@ -63,7 +63,9 @@ class MemberAvatars:
             return image
 
     async def populate(self, report, event, store):
-        if report.kind == "waiting":
+        if report.kind == "profile":
+            actors = {report.profile_actor: report.profile_actor} if report.profile_actor else {}
+        elif report.kind == "waiting":
             actors = {row[0]: row[0] for row in report.items}
         elif report.kind == "weekly":
             ids = {uid for _, rows, _ in report.items for _, _, _, uid in rows}
@@ -73,8 +75,8 @@ class MemberAvatars:
             ids = {uid for uid, _, _ in report.items}
         else:
             return
-        if report.kind != "waiting":
-            actors = store.member_actors(ids, report.channel, weekly=report.kind == "weekly")
+        if report.kind not in ("waiting", "profile"):
+            actors = store.member_actors(ids, report.channel, by_binding=report.kind == "weekly")
         if not actors:
             return
 
@@ -113,7 +115,7 @@ class MemberAvatars:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3),
                                          cookie_jar=aiohttp.DummyCookieJar()) as session:
             tasks = [photo(uid, actor) for uid, actor in actors.items()]
-            if report.kind not in ("weekly", "waiting"):
+            if report.kind in ("ranks", "ranking"):
                 tasks.append(names())
             try:
                 await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)

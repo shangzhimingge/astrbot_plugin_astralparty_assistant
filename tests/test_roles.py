@@ -241,11 +241,11 @@ def test_free_and_generic_slots_never_consume_specific_candidates():
         assert [item["id"] for item in result] == ["3", "1", "2", "0"]
 
 
-def test_difficulty_is_scoped_to_configured_coop_boards(tmp_path):
+def test_random_draw_skips_difficulty_even_on_configured_boards(tmp_path, monkeypatch):
     store = catalog.CatalogStore(tmp_path / "catalog.json")
-    assert roles.plan(store, "random", "合作").difficulty in {"普通", "困难", "噩梦", "疯狂"}
-    assert not roles.plan(store, "random", "对战").difficulty
-    assert not roles.plan(store, "map", "合作").difficulty
-    for board in store.maps():
-        board.pop("difficulties")
-    assert not roles.plan(store, "random").difficulty
+    board = dict(store.maps()[0], difficulties=["测试难度"])
+    monkeypatch.setattr(store, "random_map", lambda mode: board)
+    monkeypatch.setattr(random, "choice", lambda pool: pytest.fail("unexpected difficulty draw"))
+    result = roles.plan(store, "random", "合作")
+    assert result.board == board and len(result.heroes) == 4
+    assert board["name"] in result.text() and "难度" not in result.text()

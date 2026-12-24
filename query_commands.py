@@ -317,6 +317,7 @@ class QueryCommands:
                 await request.recall()
             self.store.unlink(actor)
             return "已解除机器人中的 UID 绑定、个人登录关联和排行记录。"
+        profile_actor = actor
         if not args:
             uid = self.store.uid(actor)
             self.store.touch(actor, channel)
@@ -336,6 +337,11 @@ class QueryCommands:
             action = "仅查询" if query_only else "已保存查询绑定"
             if not query_only:
                 self.store.bind(actor, uid, channel)
+            elif channel:
+                # A lookup may target someone else. Only match a unique binding in this group.
+                profile_actor = self.store.member_actors([uid], channel, by_binding=True).get(uid, "")
+            elif self.store.uid(actor) != uid:
+                profile_actor = ""
 
         # Public card only: querying a UID must never force a game login.
         display = {}
@@ -373,7 +379,7 @@ class QueryCommands:
         ]
         subtitle = f"UID {uid} · Lv.{clean(metric('lv', 'level', 'playerLevel'))} · {status}"
         return Report("profile", name, subtitle, fields, [("查询状态", action), *fields],
-                      action, role=str(role) if role else None)
+                      action, role=str(role) if role else None, profile_actor=profile_actor)
 
     async def overview(self, event, args):
         uid = self.target(event, args)
