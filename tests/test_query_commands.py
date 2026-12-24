@@ -1127,6 +1127,71 @@ def test_counts_disabled_and_unexpected_error_do_not_fall_through(plugin, caplog
     q.api.login.assert_awaited_once_with("qq:12345678")
 
 
+def test_counts_http_502_serves_last_saved_roles_without_relogin(plugin):
+    from aiohttp import web
+
+    q = plugin.query
+    actor, uid = "qq:12345678", "1234567"
+    q.store.verify(actor, uid)
+    q.save_counts(actor, uid, "示例玩家", {"roleCard": {
+        "122": {"fightCount": 12}, "101": {"fightCount": 0}, "102": {"fightCount": 7},
+    }})
+    requests = []
+
+    async def gateway(request):
+        requests.append((request.path, await request.json()))
+        return web.Response(status=502, text="private gateway details")
+
+    async def exercise():
+        app = web.Application()
+        app.router.add_post("/{path:.*}", gateway)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        try:
+            await web.TCPSite(runner, "127.0.0.1", 0).start()
+            plugin.config.update(api_key="test", api_base_url=f"http://127.0.0.1:{runner.addresses[0][1]}")
+            event = QQEvent()
+            assert await collect(plugin.player_fights(event)) == []
+            assert event.stopped and len(event.sent) == 1
+            return event.sent[0][1]
+        finally:
+            await q.api.close()
+            await runner.cleanup()
+
+    text = asyncio.run(exercise())
+    assert requests == [("/api/v1/user/game-login", {"user_id": actor})]
+    assert "502" in text and "非实时" in text and "示例玩家" in text
+    assert "合计 19" in text and "3 名角色" in text
+    assert text.index("12 场") < text.index("7 场") < text.index("0 场")
+    assert "private gateway details" not in text and "注册时间" not in text
+
+
+def test_counts_cache_is_scoped_and_ignores_auth_errors(plugin):
+    q = plugin.query
+    actor, other, uid = "qq:12345678", "qq:98765432", "1234567"
+    for owner in (actor, other):
+        q.store.verify(owner, uid)
+    q.store.save_counts(other, uid, "另一位玩家", {"122": 33, "": 33})
+    q.api.login = AsyncMock(side_effect=api_error("502"))
+    text = send(plugin.player_fights, QQEvent())
+    assert "502" in text and "暂无本地场次" in text and "另一位玩家" not in text
+
+    q.store.save_counts(actor, uid, "本人", {"122": 6, "": 6})
+    q.api.login.side_effect = api_error(401)
+    assert send(plugin.player_fights, QQEvent()) == "请求错误"
+
+    async def switch_during_request(_):
+        q.store.verify(actor, "7654321")
+        q.store.save_counts(actor, "7654321", "新账号", {"122": 45, "": 45})
+        raise api_error(502)
+
+    q.api.login.side_effect = switch_during_request
+    text = send(plugin.player_fights, QQEvent())
+    assert "本人" not in text and "新账号" not in text and "另一位玩家" not in text
+    q.store.forget_login(actor)
+    assert "/星趴登录" in send(plugin.player_fights, QQEvent())
+
+
 def test_counts_registration_from_display(plugin):
     q = plugin.query
     q.store.verify("qq:12345678", "1234567")

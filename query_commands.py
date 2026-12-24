@@ -951,6 +951,20 @@ class QueryCommands:
             return counts
         return None
 
+    def saved_counts_report(self, actor, uid, code):
+        status = f"游戏登录接口返回 {code}"
+        saved = self.store.saved_counts(actor, uid)
+        if not saved:
+            return (f"{status}，暂无本地场次记录。请稍后重试；"
+                    "若持续失败，请管理员检查星趴数据服务的游戏登录接口。")
+        grid = [(role, self.hero_name(role), games, None, None, False)
+                for _, role, games in saved]
+        rows = [(hero, f"{games} 场") for _, hero, games, *_ in grid]
+        total = sum(games for _, _, games in saved)
+        return Report("counts", f"历史场次（非实时） / {saved[0][0]}",
+                      f"UID {uid} · 角色场次合计 {total} · {len(grid)} 名角色", grid, rows,
+                      f"{status} · 显示上次保存的场次，未更新排行。")
+
     async def counts(self, event, args):
         if args:
             raise ValueError("用法：/星趴场次")
@@ -959,9 +973,15 @@ class QueryCommands:
         if not uid:
             raise ValueError("请先私聊 /星趴登录 并确认授权。")
         self.pending.pop(("town", actor), None)
-        login = await self.api.login(actor)
+        try:
+            login = await self.api.login(actor)
+        except ApiError as exc:
+            # A second game login can disconnect an active client.
+            if str(exc.code) not in {"502", "503", "504"}:
+                raise
+            return self.saved_counts_report(actor, uid, exc.code)
         returning_uid, name, player = account_profile(login)
-        if returning_uid != uid:
+        if returning_uid != uid or self.store.verified_uid(actor) != uid:
             raise ApiError("登录账号已变更，请重新完成确认。")
         counts = self.save_counts(actor, uid, name, player)
         if counts is None:

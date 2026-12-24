@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 from test_cards import load_plugin
-from test_query_commands import QQEvent, send
+from test_query_commands import QQEvent, api_error, send
 
 reports = importlib.import_module(Path(__file__).resolve().parents[1].name + ".reports")
 
@@ -99,6 +99,26 @@ def test_counts_and_podium_scope(plugin):
     assert len(sizes) == 1
     assert event.stopped
     query.api.login.assert_awaited_once_with("qq:12345678")
+
+
+def test_counts_gateway_failure_and_recovery(plugin):
+    q = plugin.query
+    actor, uid = "qq:12345678", "1234567"
+    q.store.verify(actor, uid)
+    q.store.save_counts(actor, uid, "玩家", {"122": 7, "": 7})
+    q.api.login = AsyncMock(side_effect=[api_error(502), {
+        "account": {"playerId": uid, "nick": "玩家", "regTime": 1704067200},
+        "player": {"roleCard": {"122": {"fightCount": 11, "lv": 6}}},
+    }, api_error(503)])
+    event = QQEvent()
+    sizes = capture(event)
+    assert send(plugin.player_fights, event) == ""
+    assert len(sizes) == 1 and event.stopped and not Path(event.sent[0][1]).exists()
+    live = asyncio.run(q.counts(QQEvent(), []))
+    assert "非实时" not in live.title and "注册时间" in live.footnote
+    cached = asyncio.run(q.counts(QQEvent(), []))
+    assert "非实时" in cached.title and "503" in cached.footnote
+    assert cached.items[0][2] == 11
 
 
 def test_guild_and_friends_are_scoped(plugin):

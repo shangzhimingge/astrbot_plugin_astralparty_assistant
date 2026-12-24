@@ -212,6 +212,16 @@ class QueryStore:
             db.executemany("INSERT INTO role_count VALUES (?, ?, ?, ?, ?)",
                            [(actor, uid, role, name, games) for role, games in counts.items()])
 
+    def saved_counts(self, actor, uid):
+        # Check the current login in the same read; the empty role is the total.
+        with self.db() as db:
+            return db.execute("""
+                SELECT r.name, r.role, r.games FROM role_count r
+                JOIN linked l ON l.actor = r.actor AND l.uid = r.uid
+                WHERE r.actor = ? AND r.uid = ? AND r.role <> ''
+                ORDER BY r.games DESC, r.role
+            """, (actor, uid)).fetchall()
+
     def favorite_role(self, actor, uid):
         with self.db() as db:
             row = db.execute("SELECT role FROM role_count WHERE actor=? AND uid=? AND role<>'' AND games>0 "
