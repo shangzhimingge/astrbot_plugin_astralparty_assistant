@@ -73,7 +73,8 @@ UID 绑定｜/UID 游戏UID 保存绑定，/UID 查看资料卡，/UID 解绑
 对局：/星趴历史战绩 [UID/@] [页 N]
 评分：/星趴评分 查最近结束的一局，有回放时尝试补齐七项统计，贡献评分按队内占比计算；/星趴评分 1 查战绩图中编号 1（0–9）
 私聊诊断：/UID 诊断　/星趴评分 诊断 [0–9/实时]　/星趴好友 诊断
-群聊或私聊：/星趴登录 [确认/退出]（扫码自动检测，未响应时手动确认）　/星趴其他端登录　/星趴场次（含注册时间）
+群聊或私聊：/星趴登录（二维码和链接）　/星趴登录 链接（仅链接）　/星趴登录 退出　/星趴其他端登录　/星趴场次（含注册时间）
+登录自动检测开启后，授权成功自动确认。如无反应，请在原会话发送 /星趴登录 确认
 私聊：/星趴小镇 [次数]（需确认）
 群战报：/星趴战报 [本周/上周]（同 /星趴群战报）
 关注：/星趴视奸 [UID/-UID/好友/页 N]　/星趴群视奸 [页 N]
@@ -210,13 +211,13 @@ class QueryCommands:
     def login_hint(self, event, actor):
         pending = self.pending.get(("login", actor, actor))
         if pending:
-            return "请扫码授权，若未自动确认，请在原会话发送 /星趴登录 确认。"
+            return "请先完成授权。如无反应，请在原会话发送 /星趴登录 确认。"
         if self.store.verified_uid(actor):
             return ""
         group_login = (not event.is_private_chat() and self.config.get("group_login", True)
                        and self.enabled(event, "登录"))
         where = "在本群或私聊" if group_login else "私聊"
-        return f"该功能需要登录。请先{where}发送 /星趴登录，扫码未自动确认时在原会话发送 /星趴登录 确认，再重试。"
+        return f"该功能需要登录。请先{where}发送 /星趴登录 获取二维码和链接。授权后如无反应，请在原会话发送 /星趴登录 确认，再重试。"
 
     async def run(self, event, command, args):
         try:
@@ -783,10 +784,11 @@ class QueryCommands:
         if args == ["确认"]:
             request = self.pending.get(key)
             if not request or not request.ready or request.group != group or request.expires <= time.monotonic():
-                return "请先获取登录二维码，完成授权后由本人在原会话发送确认。"
+                return "请先获取登录二维码或链接，完成授权后由本人在原会话发送确认。"
             return await self.confirm_login(key, request, bot=bot)
-        if args:
-            raise ValueError("用法：先获取登录二维码，再发送同一命令加 确认。")
+        link_only = not bot and args in (["链接"], ["链接版"])
+        if args and not link_only:
+            raise ValueError("用法：/星趴Bot登录 [确认]" if bot else "用法：/星趴登录 [链接/确认/退出]")
         self.pending.pop(("town", actor), None)
         previous = self.cancel_login(key)
         request = LoginRequest(group, time.monotonic() + LOGIN_TIMEOUT)
@@ -805,34 +807,62 @@ class QueryCommands:
             return "本次请求已变更，请重新发起登录。"
         # The service only identifies the actor, not the QR. Never accept a pre-existing session.
         auto = False
+        reason = ""
         if not bot:
             try:
                 await self.api.login(user_id)
+                reason = "已有登录会话，本次需手动确认。"
             except ApiError as exc:
                 auto = str(exc.code) == "404"
+                if not auto:
+                    reason = "登录状态检测失败，本次需手动确认。"
         if self.pending.get(key) is not request:
             return "本次请求已变更，请重新发起登录。"
         command = "/星趴Bot登录" if bot else "/星趴登录"
-        hint = ("请扫码授权，成功后自动确认。若未收到回复，请在原会话发送 /星趴登录 确认。"
-                if auto else f"请扫码授权，完成后发送 {command} 确认。")
-        hint += "\n请在 15 分钟内完成，勿转发二维码或链接。登录可能使当前游戏客户端下线。"
-        if channel:
-            hint += f"\n请选择 {channel}，渠道可用性以登录页为准。"
         owner = clean(event.get_sender_name(), "发起人", max_len=32) if group else ""
-        if group:
-            hint = f"@{owner} 仅限发起人本人授权，其他群友请勿代扫。\n" + hint
-        sent = await self.send_qr(event, url, owner, command, request, auto)
+        path = None
+        if not link_only:
+            with suppress(Exception):
+                path = await asyncio.to_thread(render_login, url, owner, command, self.data_dir / "renders",
+                                               self.config.get("font_path", ""), auto)
+        # Keep the authorization URL out of normal reply processing. One message
+        # lets OneBot recall both the image and the link using the same receipt.
+        link = "" if bot and path else f"登录链接（仅限发起人本人授权，勿转发）\n{url}"
+        try:
+            if self.pending.get(key) is not request:
+                return "本次请求已变更，请重新发起登录。"
+            sent = await self.send_login_message(event, request, path, link)
+            if not sent and path and link and self.pending.get(key) is request:
+                # Some platforms reject messages containing external links.
+                link = ""
+                sent = await self.send_login_message(event, request, path, link)
+        finally:
+            if path:
+                with suppress(OSError):
+                    Path(path).unlink(missing_ok=True)
         if self.pending.get(key) is not request:
             await request.recall()
             return "本次请求已变更，请重新发起登录。"
-        if not sent and group:
+        if not sent:
             self.cancel_login(key)
-            return "二维码发送失败，请私聊发送 /星趴登录 重试。"
+            return f"登录消息发送失败，请稍后私聊发送 {command} 重试。"
         request.ready = True
+        method = "扫码" if path else "打开链接"
+        if path and link:
+            method = "扫码或打开链接"
+        hint = f"请{method}授权。"
         if auto:
             request.task = asyncio.create_task(self.wait_login(event, key, request))
-        if not sent:
-            hint = hint.replace("请扫码授权", "请打开链接授权") + "\n" + url
+            hint += "已开启登录自动检测，授权成功后自动确认。如无反应，请在原会话发送 /星趴登录 确认。"
+        else:
+            hint += f"{reason}请回到原会话，授权完成后发送 {command} 确认。"
+        if not bot and path:
+            hint += "\n只发链接：/星趴登录 链接"
+        hint += "\n请在 15 分钟内完成，勿转发二维码或链接。登录可能使当前游戏客户端下线。"
+        if channel:
+            hint += f"\n请选择 {channel}，渠道可用性以登录页为准。"
+        if group:
+            hint = f"@{owner} 仅限发起人本人授权，其他群友请勿代扫或打开链接。\n" + hint
         return hint
 
     def cancel_login(self, key):
@@ -873,7 +903,7 @@ class QueryCommands:
                 if str(exc.code) == "404":
                     delay = min(30, delay * 1.5)
                     continue
-                message = "自动确认暂停，请扫码后在原会话发送 /星趴登录 确认。"
+                message = "自动确认暂停，请完成授权后在原会话发送 /星趴登录 确认。"
             except (ValueError, OSError, sqlite3.Error):
                 message = "自动确认失败，请在原会话发送 /星趴登录 确认。"
             with suppress(Exception):
@@ -914,34 +944,38 @@ class QueryCommands:
     async def bot_login(self, event, args):
         return await self.login(event, args, bot=True)
 
-    async def send_qr(self, event, url, owner, command, request, auto):
-        path = None
+    @staticmethod
+    async def send_login_message(event, request, path, link):
         try:
-            path = await asyncio.to_thread(render_login, url, owner, command, self.data_dir / "renders",
-                                           self.config.get("font_path", ""), auto)
-            # AstrBot's OneBot event.send discards the send receipt. Only recall our own image.
+            # AstrBot's OneBot event.send discards the send receipt.
             bot = getattr(event, "bot", None)
             if event.get_platform_name() == "aiocqhttp" and hasattr(bot, "call_action"):
                 raw = event.message_obj.raw_message
                 routing = {"self_id": raw["self_id"]} if isinstance(raw, dict) and raw.get("self_id") else {}
                 target = ({"group_id": int(event.get_group_id())} if request.group
                           else {"user_id": int(event.get_sender_id())})
-                image = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+                parts = []
+                if path:
+                    image = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+                    parts.append({"type": "image", "data": {"file": "base64://" + image}})
+                if link:
+                    parts.append({"type": "text", "data": {"text": link}})
                 result = await bot.call_action("send_group_msg" if request.group else "send_private_msg",
-                                               message=[{"type": "image", "data": {"file": "base64://" + image}}],
-                                               **target, **routing)
+                                               message=parts, **target, **routing)
                 if isinstance(result, dict):
+                    if result.get("status") == "failed":
+                        return False
                     receipt = result.get("data") or result
                     if isinstance(receipt, dict) and receipt.get("message_id") is not None:
                         request.receipt = (bot, receipt["message_id"], routing)
             else:
-                await event.send(event.image_result(path))
+                message = event.image_result(path) if path else event.plain_result(link)
+                if path and link:
+                    message.message(link)
+                await event.send(message)
             return True
         except Exception:
             return False
-        finally:
-            if path:
-                Path(path).unlink(missing_ok=True)
 
     def save_counts(self, actor, uid, name, player):
         card_data = first(player, "roleCard")

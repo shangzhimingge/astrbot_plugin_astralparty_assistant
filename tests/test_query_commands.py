@@ -95,6 +95,7 @@ def test_confirm_login_town_and_rank_are_scoped_to_requester(plugin):
     assert "请在私聊" in send(plugin.query_bot_login, QQEvent())
     assert "完成后发送" in send(plugin.user_login, owner)
     assert len(owner.sent) == 1 and not Path(owner.sent[0][1]).exists()
+    assert api.login_url.return_value in owner.sent[0].caption
     assert "先获取" in send(plugin.user_login, other, "确认")
     assert "登录已确认" in send(plugin.user_login, owner, "确认")
     assert "确认" in send(plugin.play_town, owner, "2")
@@ -628,7 +629,8 @@ def test_live_score_diagnostic_counts_zero_and_omits_values(plugin):
 
 
 @pytest.mark.parametrize("group", ["12345", ""])
-def test_auto_login_recalls_only_own_qr(plugin, monkeypatch, group):
+@pytest.mark.parametrize("args", [[], ["链接"]])
+def test_auto_login_recalls_own_entry(plugin, monkeypatch, group, args):
     query = plugin.query
     module = sys.modules[type(query).__module__]
     monkeypatch.setattr(module, "LOGIN_INTERVAL", 0.001)
@@ -641,8 +643,9 @@ def test_auto_login_recalls_only_own_qr(plugin, monkeypatch, group):
     ])
 
     async def run():
-        hint = await query.login(owner, [])
-        assert "自动确认" in hint and "token" not in hint
+        hint = await query.login(owner, args)
+        assert "自动检测" in hint and "自动确认" in hint and "token" not in hint
+        assert "如无反应" in hint and "/星趴登录 确认" in hint
         request = next(iter(query.pending.values()))
         await asyncio.wait_for(request.task, 2)
         assert not query.pending
@@ -653,7 +656,84 @@ def test_auto_login_recalls_only_own_qr(plugin, monkeypatch, group):
     sent, recalled = owner.bot.call_action.await_args_list
     assert sent.args == ("send_group_msg" if group else "send_private_msg",)
     assert sent.kwargs["group_id" if group else "user_id"] == int(group or owner.sender)
+    parts = sent.kwargs["message"]
+    assert [p["type"] for p in parts] == (["text"] if args else ["image", "text"])
+    assert parts[-1]["data"]["text"].endswith(query.api.login_url.return_value)
+    query.api.login_url.assert_awaited_once_with("qq:12345678")
     assert recalled.args == ("delete_msg",) and recalled.kwargs == {"message_id": 42}
+
+
+def test_group_login_link_respects_switch_scope_and_manual_confirmation(plugin):
+    q = plugin.query
+    owner = QQEvent(group="12345")
+    owner.bot = SimpleNamespace(call_action=AsyncMock(return_value={"data": {"message_id": 99}}))
+    q.api.login_url = AsyncMock(return_value="https://example.invalid/login?token=demo")
+    q.api.login = AsyncMock(side_effect=[api_error(502), {"account": {"playerId": 1234567}, "player": {}}])
+    plugin.config["group_login"] = False
+    assert "群聊登录已关闭" in send(plugin.user_login, owner, "链接")
+    q.api.login_url.assert_not_awaited()
+    plugin.config["group_login"] = True
+    hint = send(plugin.user_login, owner, "链接版")
+    assert "检测失败" in hint and "手动确认" in hint and "自动检测已开启" not in hint
+    assert "token" not in hint and "/星趴登录 确认" in hint
+    assert "先获取" in send(plugin.user_login, QQEvent(group=""), "确认")
+    assert "先获取" in send(plugin.user_login, QQEvent(sender="98765432", group="12345"), "确认")
+    assert "登录已确认" in send(plugin.user_login, owner, "确认")
+    owner.bot.call_action.assert_awaited_with("delete_msg", message_id=99)
+
+
+def test_login_group_qr_render_failure_uses_same_public_link(plugin, monkeypatch):
+    q = plugin.query
+    event = QQEvent(group="12345")
+    event.bot = SimpleNamespace(call_action=AsyncMock(return_value={"message_id": 22}))
+    q.api.login_url = AsyncMock(return_value="https://example.invalid/login?token=sample")
+    q.api.login = AsyncMock(return_value={})
+    def fail_render(*args):
+        raise OSError("no image")
+    monkeypatch.setattr(sys.modules[type(q).__module__], "render_login", fail_render)
+    hint = send(plugin.user_login, event)
+    assert "请打开链接授权" in hint and "token" not in hint
+    sent = event.bot.call_action.await_args
+    assert sent.args == ("send_group_msg",) and sent.kwargs["group_id"] == 12345
+    parts = sent.kwargs["message"]
+    assert len(parts) == 1 and parts[0]["type"] == "text"
+    assert q.api.login_url.return_value in parts[0]["data"]["text"]
+    q.api.login_url.assert_awaited_once()
+    send(plugin.user_login, event, "退出")
+    event.bot.call_action.assert_awaited_with("delete_msg", message_id=22)
+
+
+def test_login_link_rejected_keeps_qr_and_bot_login_private(plugin):
+    q = plugin.query
+    owner = QQEvent(group="12345")
+    owner.bot = SimpleNamespace(call_action=AsyncMock(side_effect=[
+        {"status": "failed"}, {"message_id": 8}, None,
+    ]))
+    q.api.login_url = AsyncMock(return_value="https://example.invalid/?token=test")
+    q.api.login = AsyncMock(return_value={"account": {"playerId": 1234567}, "player": {}})
+    hint = send(plugin.user_login, owner)
+    assert "已有登录会话" in hint and "请扫码授权" in hint and "token" not in hint
+    assert [p["type"] for p in owner.bot.call_action.await_args.kwargs["message"]] == ["image"]
+    q.api.login_url.assert_awaited_once()
+    assert "登录已确认" in send(plugin.user_login, owner, "确认")
+    owner.bot.call_action.assert_awaited_with("delete_msg", message_id=8)
+    owner.admin = True
+    assert "私聊" in send(plugin.query_bot_login, owner, "链接")
+    q.api.login_url.assert_awaited_once()
+
+
+def test_official_qq_group_login_link_and_failure(plugin):
+    q = plugin.query
+    plugin.config["qq_official_app_id"] = "1234567890"
+    event = QQEvent("a"*32, platform="qq_official")
+    q.api.login_url = AsyncMock(return_value="https://example.invalid/login?token=demo")
+    q.api.login = AsyncMock(return_value={})
+    hint = send(plugin.user_login, event)
+    assert "本人授权" in hint and "链接" in hint and "token" not in hint
+    assert q.api.login_url.return_value in event.sent[0].caption
+    event.fail_send = True
+    hint = send(plugin.user_login, event, "链接")
+    assert "发送失败" in hint and "token" not in hint and not q.pending
 
 
 def test_login_cancel_stops_polling(plugin):

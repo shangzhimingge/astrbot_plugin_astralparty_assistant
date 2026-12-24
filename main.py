@@ -250,7 +250,7 @@ class MyPlugin(Star):
 
     @filter.command("星趴登录", alias={'星趴其他端登录', '趴登录', '趴其他端登录'})
     async def user_login(self, event: AstrMessageEvent, first: str = ""):
-        """在群聊或私聊授权个人账号，扫码自动检测，支持原会话手动确认。"""
+        """获取个人登录二维码和链接，追加「链接」只发链接，支持自动检测及原会话手动确认。"""
         async for result in self.query.run(event, "登录", [v for v in [first] if v]):
             yield result
 

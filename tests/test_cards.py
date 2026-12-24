@@ -160,6 +160,12 @@ class PlainResult(tuple):
         return self[1]
 
 
+class ImageResult(tuple):
+    def message(self, text):
+        self.caption = text
+        return self
+
+
 class Event:
     def __init__(self, fail_send=False):
         self.sent = []
@@ -175,7 +181,7 @@ class Event:
     def plain_result(self, text):
         return PlainResult(("text", text))
     def image_result(self, path):
-        return ("image", path)
+        return ImageResult(("image", path))
     async def send(self, message):
         if self.fail_send:
             raise RuntimeError("adapter rejected image")

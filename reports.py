@@ -44,7 +44,9 @@ QUICK = [
         ("/星趴评分 1", "查战绩图中编号 1（0–9）"),
         ("/星趴手牌", "查看进行中的合作对局")]),
     ("群聊或私聊", "个人登录", [
-        ("/星趴登录", "扫码后自动确认，建议私聊"),
+        ("/星趴登录", "扫码或链接授权，建议私聊"),
+        ("/星趴登录 链接", "只发登录链接，群内全员可见"),
+        ("/星趴登录 确认", "如无反应，在原会话手动确认"),
         ("/星趴场次", "查看场次和注册时间"),
         ("/星趴好友  ·  /星趴我的公会", "好友可在群内查，公会限私聊"),
         ("/星趴小镇 3", "私聊确认后执行三次")]),
@@ -73,7 +75,8 @@ DETAIL = [
         ("评分缺失时按队内贡献估算", "统计不足显示 —，不算作 0"),
         ("/星趴评分 诊断 [0–9/实时]", "私聊检查统计与回放状态")]),
     ("03", "个人登录与账号功能", [
-        ("/星趴登录 [确认/退出]", "未自动确认时在原会话确认"),
+        ("/星趴登录 [链接/退出]", "默认发二维码和链接，可只发链接"),
+        ("/星趴登录 确认", "自动检测无反应时在原会话确认"),
         ("/星趴其他端登录 [渠道]", "以授权页实际选项为准"),
         ("/星趴场次", "登录后查注册时间和角色场次"),
         ("/星趴小镇 [1–10/确认]", "私聊，默认十次，需确认"),
@@ -477,10 +480,12 @@ def render_login(url, owner, command, folder, font_path="", auto=False):
     except OSError:
         # The accompanying message still identifies the requester and warns against sharing.
         return export_png(qr, folder)
-    page = Canvas(font, 800, 956, "星趴登录", f"仅限 {owner} 本人扫码，其他群友请勿代扫" if owner else "请使用本人账号扫码授权，勿转发二维码")
-    page.box(28, 200, 744, 686)
+    page = Canvas(font, 800, 1010, "星趴登录", f"仅限 {owner} 本人扫码，其他群友请勿代扫" if owner else "请使用本人账号扫码授权，勿转发二维码")
+    page.box(28, 200, 744, 740)
     page.image.paste(qr, ((800-qr.width)//2, 478-qr.height//2))
-    action = "扫码后自动检测 · 未响应请手动确认" if auto else f"授权后发送  {command} 确认"
-    page.text(400, 784, action, 31, ROSE, 686, "mm", True)
-    page.text(400, 840, "请在原会话内确认 · 登录可能使游戏客户端下线", 24, GRAY, 684, "mm")
+    status = "登录自动检测已开启，授权成功后自动确认" if auto else "本次需在原会话手动确认登录"
+    action = "如无反应，请发送" if auto else "授权完成后发送"
+    page.text(400, 772, status, 28, INK, 686, "mm", True)
+    page.text(400, 828, f"{action}  {command} 确认", 31, ROSE, 686, "mm", True)
+    page.text(400, 890, "请在原会话内确认 · 登录可能使游戏客户端下线", 24, GRAY, 684, "mm")
     return page.export(folder)
